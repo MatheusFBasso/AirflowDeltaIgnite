@@ -45,7 +45,7 @@ class BreweryAPI(Now):
         print(f"└{'─'*118}┘")
 
         if per_page < 40 or per_page > 100: raise ValueError('per_page must be between 40 and 100')
-        if 1000 % per_page != 0: raise ValueError('per_page must be a multiple of 100 for saving the data')
+        if 1000 % per_page != 0: raise ValueError('per_page must be a divisor of 1000 for saving the data')
         self.per_page = per_page
 
         if brewery_type is not None:
@@ -69,7 +69,7 @@ class BreweryAPI(Now):
                 show=self._SHOW_LOG,
                 message="""SENDING REQUEST FOR {}""".format(str(what_for).upper()))
 
-        response = requests.get(self._API_HTML + endpoint)
+        response = requests.get(self._API_HTML + endpoint, timeout=30)
 
         if show_inner_log and self._SHOW_LOG:
             self.log_message(
@@ -195,8 +195,7 @@ class BreweryAPI(Now):
                     show=self._SHOW_LOG,
                     message="""{}% [{}]""".format(
                         str(int(num / max(pages) * 100)).zfill(3),
-                        '=' * int(num / max(pages) * 10 - 1) + '>' + ' ' * int(10 - num / max(pages) * 10),
-                        end="\r"))
+                        '=' * int(num / max(pages) * 10 - 1) + '>' + ' ' * int(10 - num / max(pages) * 10)))
 
             if num == max(pages) - 1:
                 self.log_message(show=self._SHOW_LOG, message='100% [==========]')

@@ -1,18 +1,46 @@
-version: '3.8'
+# Settings come from .env (copy .env.example to .env first).
+
+x-spark-volumes: &spark-volumes
+  - ./data:/opt/spark/data
+  - ./data:/opt/airflow/data
+  - spark-logs:/opt/spark/spark-events
+
+x-airflow-env: &airflow-env
+  AIRFLOW__CORE__EXECUTOR: LocalExecutor
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@postgres/airflow
+  AIRFLOW__WEBSERVER__SECRET_KEY: ${AIRFLOW_SECRET_KEY}
+  AIRFLOW_UID: ${AIRFLOW_UID}
+  SPARK_MASTER: spark://spark-master:7077
+  SPARK_CONF_DIR: /opt/spark/conf
+  PYTHONPATH: /opt/airflow/dags:/opt/airflow/etl:/opt/airflow/config
+  KAGGLE_USERNAME: ${KAGGLE_USERNAME}
+  KAGGLE_KEY: ${KAGGLE_KEY}
+  SPARK_EXECUTOR_CORES: ${SPARK_EXECUTOR_CORES:-2}
+  SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-2g}
+  SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-1g}
+
+x-airflow-volumes: &airflow-volumes
+  - ./dags:/opt/airflow/dags
+  - ./data:/opt/airflow/data
+  - spark-logs:/opt/spark/spark-events
+  - ./airflow-logs:/opt/airflow/logs
+  - ./etl:/opt/airflow/etl
+  - ./tests:/opt/airflow/tests
 
 services:
   spark-master:
-    build: .
-    image: custom-spark-delta:4.0.1
+    build:
+      context: .
+      args:
+        SPARK_VERSION: ${SPARK_VERSION}
+        DELTA_VERSION: ${DELTA_VERSION}
+    image: custom-spark-delta:${SPARK_VERSION}
     container_name: spark-master
     entrypoint: ['./entrypoint.sh', 'master']
     ports:
       - '8080:8080'
       - '7077:7077'
-    volumes:
-      - ./data:/opt/spark/data
-      - ./data:/opt/airflow/data
-      - spark-logs:/opt/spark/spark-events
+    volumes: *spark-volumes
     environment:
       - SPARK_MASTER_HOST=spark-master
       - SPARK_MASTER_PORT=7077
@@ -20,27 +48,24 @@ services:
       - spark-airflow-net
 
   spark-worker:
-    image: custom-spark-delta:4.0.1
+    image: custom-spark-delta:${SPARK_VERSION}
 #    container_name: spark-worker
     entrypoint: ['./entrypoint.sh', 'worker']
     depends_on:
       - spark-master
-    volumes:
-      - ./data:/opt/spark/data
-      - ./data:/opt/airflow/data
-      - spark-logs:/opt/spark/spark-events
+    volumes: *spark-volumes
     environment:
       - SPARK_MASTER_HOST=spark-master
       - SPARK_MASTER_PORT=7077
-      - SPARK_WORKER_CORES=15
-      - SPARK_WORKER_MEMORY=24g
+      - SPARK_WORKER_CORES=${SPARK_WORKER_CORES:-4}
+      - SPARK_WORKER_MEMORY=${SPARK_WORKER_MEMORY:-8g}
 #    deploy:
 #      replicas: 4
     networks:
       - spark-airflow-net
 
   spark-history:
-    image: custom-spark-delta:4.0.1
+    image: custom-spark-delta:${SPARK_VERSION}
     container_name: spark-history
     entrypoint: ['./entrypoint.sh', 'history']
     depends_on:
@@ -55,14 +80,15 @@ services:
       - spark-airflow-net
 
   jupyter:
-    image: custom-spark-delta:4.0.1
+    image: custom-spark-delta:${SPARK_VERSION}
     container_name: jupyter
-    command: jupyter lab --ip=0.0.0.0 --port=8888 --no-browser --allow-root --ServerApp.token=''
+    command: jupyter lab --ip=0.0.0.0 --port=8888 --no-browser --allow-root --ServerApp.token=${JUPYTER_TOKEN}
     ports:
       - '8888:8888'
     volumes:
       - ./notebooks:/notebooks
       - ./data:/opt/spark/data
+      - ./data:/opt/airflow/data
       - ./etl:/etl
       - ./tests:/tests
       - spark-logs:/opt/spark/spark-events
@@ -85,6 +111,10 @@ services:
       - postgres-db:/var/lib/postgresql/data
     ports:
       - '5432:5432'
+    healthcheck:
+      test: ['CMD', 'pg_isready', '-U', 'airflow']
+      interval: 5s
+      retries: 10
     networks:
       - spark-airflow-net
 
@@ -93,29 +123,27 @@ services:
       context: .
       dockerfile: Dockerfile.airflow
       args:
-        - AIRFLOW_VERSION=${AIRFLOW_VERSION}
-        - PYTHON_VERSION=${PYTHON_VERSION}
+        AIRFLOW_VERSION: ${AIRFLOW_VERSION}
+        PYTHON_VERSION: ${PYTHON_VERSION}
+        SPARK_VERSION: ${SPARK_VERSION}
+        DELTA_VERSION: ${DELTA_VERSION}
     image: custom-airflow:${AIRFLOW_VERSION}
     container_name: airflow-init
     entrypoint: /bin/bash
     command:
       - -c
       - |
-        airflow db init &&
+        airflow db migrate &&
         airflow users create --username airflow --password airflow --firstname Airflow --lastname Admin --role Admin --email admin@example.com &&
-        airflow connections add 'spark_conn' \
+        (airflow connections add 'spark_conn' \
           --conn-type 'spark' \
           --conn-host 'spark://spark-master' \
           --conn-port '7077' \
-          --conn-extra '{"queue": "", "deploy-mode": "client"}'
+          --conn-extra '{"queue": "", "deploy-mode": "client"}' || echo 'spark_conn already exists')
     depends_on:
-      - postgres
-    environment:
-      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
-      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres/airflow
-      - AIRFLOW_UID=${AIRFLOW_UID}
-      - AIRFLOW__WEBSERVER__SECRET_KEY=mysecretkey
-      - SPARK_MASTER=spark://spark-master:7077
+      postgres:
+        condition: service_healthy
+    environment: *airflow-env
     networks:
       - spark-airflow-net
 
@@ -124,50 +152,26 @@ services:
     container_name: airflow-scheduler
     command: airflow scheduler
     depends_on:
-      - airflow-init
-      - spark-master
-    volumes:
-      - ./dags:/opt/airflow/dags
-      - ./data:/opt/airflow/data
-      - spark-logs:/opt/spark/spark-events
-      - ./airflow-logs:/opt/airflow/logs
-      - ./etl:/opt/airflow/etl
-      - ./etl:/opt/***/etl
-      - ./tests:/opt/airflow/tests
-    environment:
-      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
-      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres/airflow
-      - AIRFLOW_UID=${AIRFLOW_UID}
-      - AIRFLOW__WEBSERVER__SECRET_KEY=mysecretkey
-      - SPARK_MASTER=spark://spark-master:7077
-      - SPARK_CONF_DIR=/opt/spark/conf
-      - PYTHONPATH=/opt/airflow/dags:/opt/airflow/etl:/opt/airflow/config
+      airflow-init:
+        condition: service_completed_successfully
+      spark-master:
+        condition: service_started
+    volumes: *airflow-volumes
+    environment: *airflow-env
     networks:
       - spark-airflow-net
 
   airflow-webserver:
-    image: custom-airflow:2.10.2
+    image: custom-airflow:${AIRFLOW_VERSION}
     container_name: airflow-webserver
     command: airflow webserver
     depends_on:
-      - airflow-init
+      airflow-init:
+        condition: service_completed_successfully
     ports:
       - '8081:8080'
-    volumes:
-      - ./dags:/opt/airflow/dags
-      - ./data:/opt/airflow/data
-      - spark-logs:/opt/spark/spark-events
-      - ./airflow-logs:/opt/airflow/logs
-      - ./etl:/opt/airflow/etl
-      - ./etl:/opt/***/etl
-      - ./tests:/opt/airflow/tests
-    environment:
-      - AIRFLOW__CORE__EXECUTOR=LocalExecutor
-      - AIRFLOW__DATABASE__SQL_ALCHEMY_CONN=postgresql+psycopg2://airflow:airflow@postgres/airflow
-      - AIRFLOW_UID=${AIRFLOW_UID}
-      - AIRFLOW__WEBSERVER__SECRET_KEY=mysecretkey
-      - SPARK_MASTER=spark://spark-master:7077
-      - PYTHONPATH=/opt/airflow/dags:/opt/airflow/etl:/opt/airflow/config
+    volumes: *airflow-volumes
+    environment: *airflow-env
     networks:
       - spark-airflow-net
 

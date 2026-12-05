@@ -1,7 +1,8 @@
 from common.DeltaSpark import DeltaSpark
+from common.paths import table_path
 from common.utils import Now, delta_logos
 from brewery.utils.logo import spark_logo, brewery_logo
-from pyspark.sql.functions import lit
+from pyspark.sql.functions import lit, col, max
 from pyspark.sql.types import DateType
 from pyspark.sql import SparkSession
 from datetime import datetime
@@ -24,7 +25,8 @@ class Gold(Now):
     def brewery_type_total(self):
 
         # --------------------------------------------------------------------------------------------------------------
-        df = self.spark.read.format('delta').load('data/warehouse/silver.db/brewery_daily')
+        df = self.spark.read.format('delta').load(table_path('silver', 'brewery_daily'))
+        df = df.filter(col('date_ref_carga') == df.agg(max('date_ref_carga')).collect()[0][0])
         # --------------------------------------------------------------------------------------------------------------
 
         # --------------------------------------------------------------------------------------------------------------
@@ -59,6 +61,6 @@ class Gold(Now):
                 .mode('overwrite') \
                 .option("overwriteSchema", "True")\
                 .partitionBy('dat_ref_carga')\
-                .save('data/warehouse/gold.db/countries_brewery_type_num')
+                .save(table_path('gold', 'countries_brewery_type_num'))
         self.log_message(show=self._SHOW_LOG, message='SAVING gold.countries_brewery_type_num | OK', end=True)
         # --------------------------------------------------------------------------------------------------------------

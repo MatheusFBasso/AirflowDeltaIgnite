@@ -146,7 +146,9 @@ class DivvyBikes(Now):
         FOLDER_NAME = pattern.replace("_", " ").upper()
 
         self.log_message(show=self._SHOW_LOG, message=f"GETTING {FOLDER_NAME}", start=True)
-        data = requests.get(url=self.DIVVY_BIKES_REF_DICT.get(pattern).get("URL")).json()
+        response = requests.get(url=self.DIVVY_BIKES_REF_DICT.get(pattern).get("URL"), timeout=30)
+        response.raise_for_status()
+        data = response.json()
         self.log_message(show=self._SHOW_LOG, message=f"GETTING {FOLDER_NAME} | OK", end=True)
 
         self._save_file(

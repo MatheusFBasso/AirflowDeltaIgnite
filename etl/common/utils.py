@@ -5,7 +5,17 @@ from typing import List, Union
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from typing import Optional
-from pprint import pprint
+from pprint import pformat
+import logging
+import sys
+
+from .paths import BASE_PATH
+
+logger = logging.getLogger('airflow_delta_ignite')
+logger.setLevel(logging.INFO)
+if not logging.getLogger().handlers:
+    # spark-submit and notebooks have no logging setup. Inside Airflow tasks the root handlers send this to the task log.
+    logging.basicConfig(level=logging.INFO, format='%(message)s', stream=sys.stdout)
 
 
 class Now:
@@ -102,13 +112,13 @@ class Now:
         extra_len = len(timestamp) + len(message) + 5  # For " | " and " |"
 
         if start:
-            print(sep * line_length)
+            logger.info(sep * line_length)
 
         if extra_len >= line_length:
             # No padding if content is too long
-            print(f"{timestamp} | {message} |")
+            logger.info(f"{timestamp} | {message} |")
             if end:
-                print(sep * line_length)
+                logger.info(sep * line_length)
             return
 
         filler = ""
@@ -119,10 +129,10 @@ class Now:
             complement = sep[:remaining - total_filled] if remaining > total_filled else ""
             filler = (sep * length_fill_line) + complement
 
-        print(f"{timestamp} | {message} |{filler}")
+        logger.info(f"{timestamp} | {message} |{filler}")
 
         if end:
-            print(sep * line_length)
+            logger.info(sep * line_length)
 
 
 def delta_logos(delta_layer: str) -> None:
@@ -196,9 +206,11 @@ def safe_save_to_delta(
         table_name: str,
         mode: str = 'overwrite',
         partition_by: Optional[str] = None,
-        spark_path: str = '/opt/airflow',
+        spark_path: str = BASE_PATH,
         merge_schema: bool = False,
-        log: bool = True
+        log: bool = True,
+        replace_where: Optional[str] = None,
+        debug: bool = False,
 ) -> bool:
     """
     Safely saves a Spark DataFrame to a Delta table in the specified layer.
@@ -213,9 +225,13 @@ def safe_save_to_delta(
         table_name (str): The name of the table to save.
         mode (str, optional): Save mode ('overwrite' or 'append'). Defaults to 'overwrite'.
         partition_by (Optional[str], optional): Column to partition by. Defaults to None.
-        spark_path (str, optional): Base path for Spark storage. Defaults to '/opt/airflow'.
+        spark_path (str, optional): Base path for Spark storage. Defaults to common.paths.BASE_PATH.
         merge_schema (bool, optional): Whether to merge schema on write. Defaults to False.
         log (bool, optional): Whether to log progress messages and parameters. Defaults to True.
+        replace_where (Optional[str], optional): With mode='overwrite', replaces only the rows that match this
+            predicate (e.g. one partition) and keeps the rest of the table. Defaults to None.
+        debug (bool, optional): Shows one row and the schema before writing. It runs an extra Spark job,
+            so keep it off in the pipelines. Defaults to False.
 
     Returns:
         bool: True if the save was successful.
@@ -240,7 +256,8 @@ def safe_save_to_delta(
             ├── mode={mode}, 
             ├── partition_by={partition_by}
             ├── spark_path={spark_path}
-            └── merge_schema={merge_schema}"""
+            ├── merge_schema={merge_schema}
+            └── replace_where={replace_where}"""
         now.log_message(show=log, message=params_info, sep='.')
 
     delta_paths = {
@@ -255,7 +272,7 @@ def safe_save_to_delta(
     if mode not in ['overwrite', 'append']:
         raise ValueError(f"Mode {mode} is not supported.")
 
-    if log:
+    if debug:
         now.log_message(show=log, message=' ── checking table', sep='.')
         df.show(1, truncate=50)
         df.printSchema()
@@ -269,6 +286,9 @@ def safe_save_to_delta(
 
     if partition_by:
         writer = writer.partitionBy(partition_by)
+
+    if replace_where and DeltaTable.isDeltaTable(df.sparkSession, save_path):
+        writer = writer.option('replaceWhere', replace_where)
 
     try:
         writer.save(save_path)
@@ -313,6 +333,9 @@ def delta_upsert(
     if isinstance(match_keys, str):
         match_keys = [match_keys]
 
+    # MERGE fails when two source rows match the same target row, so keep one row per key
+    df = df.dropDuplicates(match_keys)
+
     # Normalize keys to lowercase for case-insensitive comparison during dict generation
     match_keys_lower = {k.lower() for k in match_keys}
     columns = df.columns
@@ -339,11 +362,11 @@ def delta_upsert(
     # Logging (Assumes Now() class exists in scope)
     Now().log_message(message=f'UPSERT FOR PATH | {delta_path}', start=True)
     Now().log_message(message="Merge Conditions")
-    pprint(merge_condition)
+    logger.info(pformat(merge_condition))
     Now().log_message(message="When Matched Update")
-    pprint(when_matched_update)
+    logger.info(pformat(when_matched_update))
     Now().log_message(message="When Not Matched Insert")
-    pprint(when_not_matched_insert)
+    logger.info(pformat(when_not_matched_insert))
 
     # Initialize DeltaTable
     delta_table = DeltaTable.forPath(sparkSession=spark_session, path=delta_path)
@@ -359,6 +382,51 @@ def delta_upsert(
         .execute()
 
     Now().log_message(message=f'UPSERT FOR PATH | {delta_path} | OK', end=True)
+
+
+def raise_if_empty(df: SparkDataFrame, message: str = 'No Data') -> None:
+    """
+    Raises ValueError when the DataFrame has no rows.
+
+    Uses count() on purpose: isEmpty() lets Spark read a single nested field, and when that field is missing in
+    some files (e.g. data.stations in bronze.divvy_bikes mixes station_status and station_information) the whole
+    array is read as null and isEmpty() returns True for a DataFrame that has rows.
+    """
+    if df.count() == 0:
+        raise ValueError(message)
+
+
+def append_new(
+        spark_session: SparkSession,
+        df: SparkDataFrame,
+        delta_path: str,
+        keys: List[str],
+) -> None:
+    """
+    Appends only the rows whose keys are not in the Delta table yet, so re-running a load does not duplicate data.
+
+    Args:
+        spark_session (SparkSession): The active Spark Session.
+        df (SparkDataFrame): Rows to append.
+        delta_path (str): Path of the target Delta table. It is created on the first call.
+        keys (List[str]): Columns that identify a row, e.g. ['bike_id', 'last_updated'].
+    """
+    df = df.dropDuplicates(keys)
+
+    if not DeltaTable.isDeltaTable(spark_session, delta_path):
+        Now().log_message(message=f'CREATING TABLE | {delta_path}', start=True)
+        df.write.format('delta').save(delta_path)
+        Now().log_message(message=f'CREATING TABLE | {delta_path} | OK', end=True)
+        return
+
+    condition = ' AND '.join(f'as_is.{key} <=> as_now.{key}' for key in keys)
+    Now().log_message(message=f'APPEND NEW ROWS | {delta_path} | keys: {keys}', start=True)
+    (DeltaTable.forPath(spark_session, delta_path)
+        .alias('as_is')
+        .merge(df.alias('as_now'), condition)
+        .whenNotMatchedInsertAll()
+        .execute())
+    Now().log_message(message=f'APPEND NEW ROWS | {delta_path} | OK', end=True)
 
 
 def get_bash_command(path_name: str, is_post: bool = False) -> str:
@@ -393,7 +461,7 @@ def get_bash_command(path_name: str, is_post: bool = False) -> str:
                 find "${path}" -maxdepth 1 -type f -name "${file_pattern}" -exec sh -c '
                     base=$(basename "$0")
                     mv "$0" "${1}/${2}_""" + prefix + """_${base}"
-                ' {} "${bkp_dir}" "${timestamp}" \;
+                ' {} "${bkp_dir}" "${timestamp}" \\;
 
                 # Log moved files
                 if [ ${moved_count} -gt 0 ]; then

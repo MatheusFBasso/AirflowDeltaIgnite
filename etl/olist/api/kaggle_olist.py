@@ -4,7 +4,6 @@ import zipfile
 import os
 from typing import Optional
 from common.utils import Now
-from glob import glob
 
 
 class KaggleDatasetDownloader(Now):
@@ -16,24 +15,21 @@ class KaggleDatasetDownloader(Now):
     Inherits from Now for logging capabilities.
 
     Attributes:
-        token_path (str): Path to the kaggle.json file containing API credentials.
-        username (str): Kaggle username (loaded from token).
-        key (str): Kaggle API key (loaded from token).
+        username (str): Kaggle username (KAGGLE_USERNAME environment variable).
+        key (str): Kaggle API key (KAGGLE_KEY environment variable).
     """
 
     _SHOW = True
 
-    def __init__(self, token_path: str = 'etl/olist/api/kaggle_key.json', show: bool = True):
+    def __init__(self, show: bool = True):
         """
-        Initializes the KaggleDatasetDownloader with the path to the API token file and logging visibility.
+        Initializes the KaggleDatasetDownloader with the credentials from the environment.
 
         Args:
-            token_path (str, optional): Path to kaggle.json. Defaults to 'kaggle.json'.
             show (bool, optional): Whether to show log messages. Defaults to True.
 
         Raises:
-            FileNotFoundError: If the token file does not exist.
-            ValueError: If the token file is malformed.
+            ValueError: If KAGGLE_USERNAME or KAGGLE_KEY is not set.
         """
 
         print(r"                                                                                                                        ")
@@ -59,33 +55,24 @@ class KaggleDatasetDownloader(Now):
         print(r"__________________\///________\///__\///______________\///////////________________\///__\///_____\///////_______________")
 
         super().__init__(show=show)
-        self.token_path = token_path
         self.username, self.key = self._load_token()
 
     def _load_token(self) -> tuple:
         """
-        Loads the Kaggle API token from the specified file.
+        Loads the Kaggle API credentials from the KAGGLE_USERNAME and KAGGLE_KEY environment variables.
 
         Returns:
-            tuple: (username, key) from the token file.
+            tuple: (username, key).
 
         Raises:
-            FileNotFoundError: If the token file is not found.
-            ValueError: If the token does not contain 'username' and 'key'.
+            ValueError: If one of the variables is missing.
         """
-        self.log_message(show=self._SHOW, message=f"GETTING TOKEN", start=True)
-        if not os.path.exists(self.token_path):
-            raise FileNotFoundError(f"Token file '{self.token_path}' not found.")
-
-        with open(self.token_path, 'r') as f:
-            import json
-            token = json.load(f)
-
-        username = token.get('username')
-        key = token.get('key')
+        self.log_message(show=self._SHOW, message="GETTING TOKEN", start=True)
+        username = os.getenv('KAGGLE_USERNAME')
+        key = os.getenv('KAGGLE_KEY')
         if not username or not key:
-            raise ValueError("Token file must contain 'username' and 'key'.")
-        self.log_message(show=self._SHOW, message=f"GETTING TOKEN | OK", end=True)
+            raise ValueError("Set KAGGLE_USERNAME and KAGGLE_KEY in the .env file.")
+        self.log_message(show=self._SHOW, message="GETTING TOKEN | OK", end=True)
         return username, key
 
     def _prepare_credentials(self) -> str:
@@ -95,9 +82,9 @@ class KaggleDatasetDownloader(Now):
         Returns:
             str: Base64-encoded string of 'username:key'.
         """
-        self.log_message(show=self._SHOW, message=f"GETTING CREDENTIALS", start=True)
+        self.log_message(show=self._SHOW, message="GETTING CREDENTIALS", start=True)
         creds = f"{self.username}:{self.key}"
-        self.log_message(show=self._SHOW, message=f"GETTING CREDENTIALS | OK", end=True)
+        self.log_message(show=self._SHOW, message="GETTING CREDENTIALS | OK", end=True)
         return base64.b64encode(creds.encode()).decode()
 
     def download_dataset(
@@ -136,7 +123,7 @@ class KaggleDatasetDownloader(Now):
         }
 
         self.log_message(show=self._SHOW, message=f"DOWNLOADING {dataset_slug}.zip", start=True)
-        response = requests.get(url, headers=headers, stream=True)
+        response = requests.get(url, headers=headers, stream=True, timeout=60)
         response.raise_for_status()  # Raise exception for HTTP errors
 
         if not zip_path:

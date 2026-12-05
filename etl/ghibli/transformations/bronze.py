@@ -1,7 +1,8 @@
 from common.utils import Now, delta_logos, safe_save_to_delta
+from common.paths import table_path
 from delta.tables import DeltaTable
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, to_json
+from pyspark.sql.functions import col
 from common.DeltaSpark import DeltaSpark
 from pyspark.sql import DataFrame as SparkDataFrame
 from ghibli.utils.paths import raw_bronze, spark_path
@@ -40,8 +41,8 @@ class Bronze(Now):
                          message=f'LOADING DATA | {raw_bronze}/{ghibli_path}/*.json -> bronze.ghibli',
                          start=True)
 
-        if not DeltaTable.isDeltaTable(self.spark, f'{spark_path}/data/warehouse/bronze.db/ghibli_{ghibli_path}'):
-            print('Creating Bronze Table')
+        if not DeltaTable.isDeltaTable(self.spark, table_path('bronze', f'ghibli_{ghibli_path}')):
+            self.log_message(show=self._SHOW_LOG, message='CREATING BRONZE TABLE')
 
             (self.spark.read
              .option("multiLine", True)
@@ -51,11 +52,11 @@ class Bronze(Now):
              .write.format('delta')
              .partitionBy('type')
              .mode('append').option("mergeSchema", "true")
-             .save(f'{spark_path}/data/warehouse/bronze.db/ghibli_{ghibli_path}')
+             .save(table_path('bronze', f'ghibli_{ghibli_path}'))
              )
 
         else:
-            print('Using Bronze Table')
+            self.log_message(show=self._SHOW_LOG, message='USING BRONZE TABLE')
             df: SparkDataFrame = (
                 self.spark.read
                        .option("multiLine", True)

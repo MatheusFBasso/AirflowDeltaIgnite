@@ -1,4 +1,5 @@
-from pprint import pprint
+from pprint import pformat
+from common.paths import table_path
 from datetime import datetime
 from typing import List, Union
 from delta.tables import DeltaTable
@@ -10,7 +11,7 @@ from pyspark.sql.utils import AnalysisException
 from pyspark.sql import DataFrame as SparkDataFrame
 from ghibli.utils.logo import ghibli_logo, spark_logo
 from pyspark.sql.functions import explode, col, max, current_timestamp
-from common.utils import Now, delta_logos, safe_save_to_delta, delta_upsert
+from common.utils import Now, delta_logos, safe_save_to_delta, delta_upsert, raise_if_empty
 
 
 class Silver(Now):
@@ -19,8 +20,8 @@ class Silver(Now):
     _CONFIGS: dict = {
         "films": {
             "table_name": "ghibli_films",
-            "bronze_path": f'{spark_path}/data/warehouse/bronze.db/ghibli_films',
-            "silver_path": f'{spark_path}/data/warehouse/silver.db/ghibli_films',
+            "bronze_path": table_path('bronze', 'ghibli_films'),
+            "silver_path": table_path('silver', 'ghibli_films'),
             "match_keys": "id",
             "explode_col": "data",
             "except_cols": ['type', 'ttl', 'version'],
@@ -32,8 +33,8 @@ class Silver(Now):
 
         "locations": {
             "table_name": "ghibli_locations",
-            "bronze_path": f'{spark_path}/data/warehouse/bronze.db/ghibli_locations',
-            "silver_path": f'{spark_path}/data/warehouse/silver.db/ghibli_locations',
+            "bronze_path": table_path('bronze', 'ghibli_locations'),
+            "silver_path": table_path('silver', 'ghibli_locations'),
             "match_keys": "id",
             "explode_col": "data",
             "except_cols": ['type', 'ttl', 'version'],
@@ -42,8 +43,8 @@ class Silver(Now):
 
         "people": {
             "table_name": "ghibli_people",
-            "bronze_path": f'{spark_path}/data/warehouse/bronze.db/ghibli_people',
-            "silver_path": f'{spark_path}/data/warehouse/silver.db/ghibli_people',
+            "bronze_path": table_path('bronze', 'ghibli_people'),
+            "silver_path": table_path('silver', 'ghibli_people'),
             "match_keys": "id",
             "explode_col": "data",
             "except_cols": ['type', 'ttl', 'version'],
@@ -52,8 +53,8 @@ class Silver(Now):
 
         "species": {
             "table_name": "ghibli_species",
-            "bronze_path": f'{spark_path}/data/warehouse/bronze.db/ghibli_species',
-            "silver_path": f'{spark_path}/data/warehouse/silver.db/ghibli_species',
+            "bronze_path": table_path('bronze', 'ghibli_species'),
+            "silver_path": table_path('silver', 'ghibli_species'),
             "match_keys": "id",
             "explode_col": "data",
             "except_cols": ['type', 'ttl', 'version'],
@@ -62,8 +63,8 @@ class Silver(Now):
 
         "vehicles": {
             "table_name": "ghibli_vehicles",
-            "bronze_path": f'{spark_path}/data/warehouse/bronze.db/ghibli_vehicles',
-            "silver_path": f'{spark_path}/data/warehouse/silver.db/ghibli_vehicles',
+            "bronze_path": table_path('bronze', 'ghibli_vehicles'),
+            "silver_path": table_path('silver', 'ghibli_vehicles'),
             "match_keys": "id",
             "explode_col": "data",
             "except_cols": ['type', 'ttl', 'version'],
@@ -80,7 +81,7 @@ class Silver(Now):
         delta_logos('silver')
         ghibli_logo()
         spark_logo()
-        print(self._START_TIME)
+        self.log_message(show=self._SHOW_LOG, message=f'START TIME | {self._START_TIME}')
 
     def _get_bronze_table(self, bronze_path: str, table_name:str) -> SparkDataFrame:
         """
@@ -92,7 +93,7 @@ class Silver(Now):
             self.log_message(show=self._SHOW_LOG, message=f'LOADING GHIBLI bronze.{table_name} FROM {bronze_path}')
             df: SparkDataFrame = self.spark.read.format('delta').load(bronze_path)
 
-            self.log_message(show=self._SHOW_LOG, message=f'Getting the latest data')
+            self.log_message(show=self._SHOW_LOG, message='Getting the latest data')
 
             max_date: str = df.select(max('last_updated_ts')).collect()[0][0]
             df: SparkDataFrame = df.filter(col('last_updated_ts') == max_date).distinct()
@@ -121,14 +122,14 @@ class Silver(Now):
 
         config = self._CONFIGS.get(table_name)
 
-        self.log_message(show=self._SHOW_LOG, message=f'Setting configurations')
-        pprint(config)
+        self.log_message(show=self._SHOW_LOG, message='Setting configurations')
+        self.log_message(show=self._SHOW_LOG, message=pformat(config), sep='.')
 
         # 1. Explode Logic (if configured)
-        self.log_message(show=self._SHOW_LOG, message=f'Exploding and flattening column')
+        self.log_message(show=self._SHOW_LOG, message='Exploding and flattening column')
         explode_col = config.get("explode_col")
         if explode_col and explode_col in df.columns:
-            print(f"Exploding column: {explode_col}")
+            self.log_message(show=self._SHOW_LOG, message=f'Exploding column: {explode_col}', sep='.')
             df = df.withColumn(explode_col, explode(col(explode_col)))
 
             # 2. Flatten/Select Logic (specific to the exploded column)
@@ -175,7 +176,7 @@ class Silver(Now):
                            table_name:str,
                            ):
 
-        assert df.count() > 1, 'No Data'
+        raise_if_empty(df)
 
         if not DeltaTable.isDeltaTable(self.spark, silver_path):
             self.log_message(show=self._SHOW_LOG, message='SAVING GHIBLI FILMS TABLE | FIRST EXECUTION', start=True)

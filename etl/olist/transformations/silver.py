@@ -1,6 +1,7 @@
 from common.utils import Now, delta_logos, safe_save_to_delta
+from common.paths import table_path
 from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, to_date
+from pyspark.sql.functions import col, max
 from common.DeltaSpark import DeltaSpark
 from olist.utils.paths import spark_path
 from pyspark.sql import DataFrame as SparkDataFrame
@@ -107,26 +108,20 @@ class Silver(Now):
         # -- STEP 2 ----------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message=f'LOADING SILVER | {delta_file_name}', start=True)
         df: SparkDataFrame = self.spark.read.format('delta')\
-                            .load(f"{spark_path}/data/warehouse/bronze.db/{delta_file_name}")
+                            .load(table_path('bronze', delta_file_name))
         self.log_message(show=self._SHOW_LOG, message=f'LOADING SILVER | {delta_file_name} | OK', end=True)
         # --------------------------------------------------------------------------------------------------------------
 
         # -- STEP 3 ----------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message=f'GETTING THE MOST RECENT DATA | {delta_file_name}', start=True)
-        df: SparkDataFrame = df.withColumn('dat_ref_carga_formated',
-                                           to_date('dat_ref_carga', 'yyyyMMddHH'))
-        # --------------------------------------------------------------------------------------------------------------
-
-        # -- STEP 4 ----------------------------------------------------------------------------------------------------
-        dat_ref: str = df.orderBy('dat_ref_carga_formated', ascending=False)\
-                         .select('dat_ref_carga').distinct()\
-                         .collect()[0][0]
+        # dat_ref_carga is yyyy-MM-dd, so the string max is the most recent load
+        dat_ref: str = df.agg(max('dat_ref_carga')).collect()[0][0]
         self.log_message(show=self._SHOW_LOG, message=dat_ref, sep='.')
         # --------------------------------------------------------------------------------------------------------------
 
         # -- STEP 5 ----------------------------------------------------------------------------------------------------
         df: SparkDataFrame = df.filter(col('dat_ref_carga') == dat_ref)\
-                               .drop('dat_ref_carga_formated', 'dat_ref_carga')
+                               .drop('dat_ref_carga')
         self.log_message(show=self._SHOW_LOG,
                          message=f'GETTING THE MOST RECENT DATA | {delta_file_name} | OK',
                          end=True)

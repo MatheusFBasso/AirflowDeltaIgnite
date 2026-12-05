@@ -1,11 +1,11 @@
 from delta.tables import DeltaTable
+from common.paths import table_path
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col
 from common.DeltaSpark import DeltaSpark
-from divvy_bikes.utils.paths import spark_path
 from pyspark.sql import DataFrame as SparkDataFrame
 from divvy_bikes.utils.logo import divvy_logo, spark_logo
-from common.utils import Now, delta_logos, safe_save_to_delta
+from common.utils import Now, delta_logos
 from pyspark.sql.types import (StructType, StructField, StringType, DoubleType, TimestampType,
                                BooleanType, LongType)
 
@@ -25,12 +25,12 @@ class Gold(Now):
         delta_logos('gold')
         divvy_logo()
         spark_logo()
-        print(self._START_TIME)
+        self.log_message(show=self._SHOW_LOG, message=f'START TIME | {self._START_TIME}')
 
     def gold_bike_status(self):
         # --------------------------------------------------------------------------------------------------------------
-        if not DeltaTable.isDeltaTable(self.spark, f'{spark_path}/data/warehouse/gold.db/divvy_bikes_status'):
-            self.log_message(show=self._SHOW, message=f"CREATING gold.divvy_bikes_status", start=True)
+        if not DeltaTable.isDeltaTable(self.spark, table_path('gold', 'divvy_bikes_status')):
+            self.log_message(show=self._SHOW, message="CREATING gold.divvy_bikes_status", start=True)
             schema = StructType([StructField('bike_id', StringType(), False),
                                  StructField('vehicle_type_id', StringType(), True),
                                  StructField('lat', DoubleType(), True),
@@ -44,17 +44,17 @@ class Gold(Now):
             brew_silver_df.write.format('delta') \
                 .mode('overwrite') \
                 .option("overwriteSchema", "True") \
-                .save(f'{spark_path}/data/warehouse/gold.db/divvy_bikes_status')
-            self.log_message(show=self._SHOW, message=f"CREATING gold.divvy_bikes_status | OK", end=True)
+                .save(table_path('gold', 'divvy_bikes_status'))
+            self.log_message(show=self._SHOW, message="CREATING gold.divvy_bikes_status | OK", end=True)
         # --------------------------------------------------------------------------------------------------------------
 
         # --------------------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_bikes_status', start=True)
         df:SparkDataFrame = (
-            self.spark.read.format('delta').load(f'{spark_path}/data/warehouse/silver.db/divvy_bikes_status')
+            self.spark.read.format('delta').load(table_path('silver', 'divvy_bikes_status'))
                 .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP')).alias('as_is')
                 .join(
-                    self.spark.read.format('delta').load(f'{spark_path}/data/warehouse/silver.db/divvy_bikes_status')
+                    self.spark.read.format('delta').load(table_path('silver', 'divvy_bikes_status'))
                         .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP'))
                         .agg({"last_updated_ts": "max"})
                         .withColumnRenamed('max(last_updated_ts)', 'last_updated_ts')
@@ -67,11 +67,11 @@ class Gold(Now):
         # --------------------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message='SAVING DATA | gold.divvy_bikes_status', start=True)
         delta_table_silver = DeltaTable.forPath(sparkSession=self.spark,
-                                                path=f'{spark_path}/data/warehouse/gold.db/divvy_bikes_status')
+                                                path=table_path('gold', 'divvy_bikes_status'))
 
         (delta_table_silver
          .alias('as_is')
-         .merge(df.distinct().alias('as_now'), 'as_is.bike_id = as_now.bike_id')
+         .merge(df.dropDuplicates(['bike_id']).alias('as_now'), 'as_is.bike_id = as_now.bike_id')
          .whenMatchedUpdate(
             set={
                 'vehicle_type_id': 'as_now.vehicle_type_id',
@@ -101,8 +101,8 @@ class Gold(Now):
 
     def gold_station_information(self):
         # --------------------------------------------------------------------------------------------------------------
-        if not DeltaTable.isDeltaTable(self.spark, f'{spark_path}/data/warehouse/gold.db/divvy_station_information'):
-            self.log_message(show=self._SHOW, message=f"CREATING gold.divvy_station_information", start=True)
+        if not DeltaTable.isDeltaTable(self.spark, table_path('gold', 'divvy_station_information')):
+            self.log_message(show=self._SHOW, message="CREATING gold.divvy_station_information", start=True)
             schema = StructType([StructField('station_id', StringType(), False),
                                  StructField('name', StringType(), True),
                                  StructField('short_name', StringType(), True),
@@ -114,18 +114,18 @@ class Gold(Now):
             brew_silver_df.write.format('delta') \
                 .mode('overwrite') \
                 .option("overwriteSchema", "True") \
-                .save(f'{spark_path}/data/warehouse/gold.db/divvy_station_information')
-            self.log_message(show=self._SHOW, message=f"CREATING gold.divvy_station_information | OK", end=True)
+                .save(table_path('gold', 'divvy_station_information'))
+            self.log_message(show=self._SHOW, message="CREATING gold.divvy_station_information | OK", end=True)
         # --------------------------------------------------------------------------------------------------------------
 
         # --------------------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_station_information',
                          start=True)
         df:SparkDataFrame = (
-            self.spark.read.format('delta').load(f'{spark_path}/data/warehouse/silver.db/divvy_station_information')
+            self.spark.read.format('delta').load(table_path('silver', 'divvy_station_information'))
                 .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP')).alias('as_is')
                 .join(
-                    self.spark.read.format('delta').load(f'{spark_path}/data/warehouse/silver.db/divvy_station_information')
+                    self.spark.read.format('delta').load(table_path('silver', 'divvy_station_information'))
                         .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP'))
                         .agg({"last_updated_ts": "max"})
                         .withColumnRenamed('max(last_updated_ts)', 'last_updated_ts')
@@ -136,11 +136,11 @@ class Gold(Now):
         # --------------------------------------------------------------------------------------------------------------
 
         delta_table_silver = DeltaTable.forPath(sparkSession=self.spark,
-                                                path=f'{spark_path}/data/warehouse/gold.db/divvy_station_information')
+                                                path=table_path('gold', 'divvy_station_information'))
 
         (delta_table_silver
          .alias('as_is')
-         .merge(df.alias('as_now'), 'as_is.station_id = as_now.station_id')
+         .merge(df.dropDuplicates(['station_id']).alias('as_now'), 'as_is.station_id = as_now.station_id')
          .whenMatchedUpdate(
             set={
                 'name': 'as_now.name',
@@ -167,8 +167,8 @@ class Gold(Now):
 
     def gold_station_status(self):
         # --------------------------------------------------------------------------------------------------------------
-        if not DeltaTable.isDeltaTable(self.spark, f'{spark_path}/data/warehouse/gold.db/divvy_station_status'):
-            self.log_message(show=self._SHOW, message=f"CREATING gold.divvy_station_status", start=True)
+        if not DeltaTable.isDeltaTable(self.spark, table_path('gold', 'divvy_station_status')):
+            self.log_message(show=self._SHOW, message="CREATING gold.divvy_station_status", start=True)
             schema = StructType([StructField('num_bikes_disabled', LongType(), True),
                                  StructField('num_docks_disabled', LongType(), True),
                                  StructField('is_returning', LongType(), True),
@@ -190,17 +190,17 @@ class Gold(Now):
             brew_silver_df.write.format('delta') \
                 .mode('overwrite') \
                 .option("overwriteSchema", "True") \
-                .save(f'{spark_path}/data/warehouse/gold.db/divvy_station_status')
-            self.log_message(show=self._SHOW, message=f"CREATING gold.divvy_station_status | OK", end=True)
+                .save(table_path('gold', 'divvy_station_status'))
+            self.log_message(show=self._SHOW, message="CREATING gold.divvy_station_status | OK", end=True)
         # --------------------------------------------------------------------------------------------------------------
 
         # --------------------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_station_status', start=True)
         df:SparkDataFrame = (
-            self.spark.read.format('delta').load(f'{spark_path}/data/warehouse/silver.db/divvy_station_status')
+            self.spark.read.format('delta').load(table_path('silver', 'divvy_station_status'))
                 .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP')).alias('as_is')
                 .join(
-                    self.spark.read.format('delta').load(f'{spark_path}/data/warehouse/silver.db/divvy_station_status')
+                    self.spark.read.format('delta').load(table_path('silver', 'divvy_station_status'))
                         .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP'))
                         .agg({"last_updated_ts": "max"})
                         .withColumnRenamed('max(last_updated_ts)', 'last_updated_ts')
@@ -213,11 +213,11 @@ class Gold(Now):
         # --------------------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message='SAVING DATA | gold.divvy_station_status', start=True)
         delta_table_silver = DeltaTable.forPath(sparkSession=self.spark,
-                                                path=f'{spark_path}/data/warehouse/gold.db/divvy_station_status')
+                                                path=table_path('gold', 'divvy_station_status'))
 
         (delta_table_silver
          .alias('as_is')
-         .merge(df.distinct().alias('as_now'), 'as_is.station_id = as_now.station_id')
+         .merge(df.dropDuplicates(['station_id']).alias('as_now'), 'as_is.station_id = as_now.station_id')
          .whenMatchedUpdate(
             set={
                 'num_bikes_disabled': 'as_now.num_bikes_disabled',
@@ -260,8 +260,8 @@ class Gold(Now):
 
     def gold_system_pricing_plan(self):
         # --------------------------------------------------------------------------------------------------------------
-        if not DeltaTable.isDeltaTable(self.spark, f'{spark_path}/data/warehouse/gold.db/divvy_system_pricing_plan'):
-            self.log_message(show=self._SHOW, message=f"CREATING gold.divvy_system_pricing_plan", start=True)
+        if not DeltaTable.isDeltaTable(self.spark, table_path('gold', 'divvy_system_pricing_plan')):
+            self.log_message(show=self._SHOW, message="CREATING gold.divvy_system_pricing_plan", start=True)
             schema = StructType([StructField('currency', StringType(), True),
                                  StructField('description', StringType(), True),
                                  StructField('name', StringType(), True),
@@ -275,18 +275,18 @@ class Gold(Now):
             brew_silver_df.write.format('delta') \
                 .mode('overwrite') \
                 .option("overwriteSchema", "True") \
-                .save(f'{spark_path}/data/warehouse/gold.db/divvy_system_pricing_plan')
-            self.log_message(show=self._SHOW, message=f"CREATING gold.divvy_system_pricing_plan | OK", end=True)
+                .save(table_path('gold', 'divvy_system_pricing_plan'))
+            self.log_message(show=self._SHOW, message="CREATING gold.divvy_system_pricing_plan | OK", end=True)
         # --------------------------------------------------------------------------------------------------------------
 
         # --------------------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_system_pricing_plan',
                          start=True)
         df:SparkDataFrame = (
-            self.spark.read.format('delta').load(f'{spark_path}/data/warehouse/silver.db/divvy_system_pricing_plan')
+            self.spark.read.format('delta').load(table_path('silver', 'divvy_system_pricing_plan'))
                 .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP')).alias('as_is')
                 .join(
-                    self.spark.read.format('delta').load(f'{spark_path}/data/warehouse/silver.db/divvy_system_pricing_plan')
+                    self.spark.read.format('delta').load(table_path('silver', 'divvy_system_pricing_plan'))
                         .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP'))
                         .agg({"last_updated_ts": "max"})
                         .withColumnRenamed('max(last_updated_ts)', 'last_updated_ts')
@@ -299,11 +299,11 @@ class Gold(Now):
         # --------------------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message='SAVING DATA | gold.divvy_system_pricing_plan', start=True)
         delta_table_silver = DeltaTable.forPath(sparkSession=self.spark,
-                                                path=f'{spark_path}/data/warehouse/gold.db/divvy_system_pricing_plan')
+                                                path=table_path('gold', 'divvy_system_pricing_plan'))
 
         (delta_table_silver
          .alias('as_is')
-         .merge(df.distinct().alias('as_now'), 'as_is.plan_id = as_now.plan_id')
+         .merge(df.dropDuplicates(['plan_id']).alias('as_now'), 'as_is.plan_id = as_now.plan_id')
          .whenMatchedUpdate(
             set={
                 'currency': 'as_now.currency',
@@ -332,8 +332,8 @@ class Gold(Now):
 
     def gold_vehicle_types(self):
         # --------------------------------------------------------------------------------------------------------------
-        if not DeltaTable.isDeltaTable(self.spark, f'{spark_path}/data/warehouse/gold.db/divvy_vehicle_types'):
-            self.log_message(show=self._SHOW, message=f"CREATING gold.divvy_vehicle_types", start=True)
+        if not DeltaTable.isDeltaTable(self.spark, table_path('gold', 'divvy_vehicle_types')):
+            self.log_message(show=self._SHOW, message="CREATING gold.divvy_vehicle_types", start=True)
             schema = StructType([StructField('form_factor', StringType(), True),
                                  StructField('propulsion_type', StringType(), True),
                                  StructField('vehicle_type_id', StringType(), True),
@@ -343,17 +343,17 @@ class Gold(Now):
             brew_silver_df.write.format('delta') \
                 .mode('overwrite') \
                 .option("overwriteSchema", "True") \
-                .save(f'{spark_path}/data/warehouse/gold.db/divvy_vehicle_types')
-            self.log_message(show=self._SHOW, message=f"CREATING gold.divvy_vehicle_types | OK", end=True)
+                .save(table_path('gold', 'divvy_vehicle_types'))
+            self.log_message(show=self._SHOW, message="CREATING gold.divvy_vehicle_types | OK", end=True)
         # --------------------------------------------------------------------------------------------------------------
 
         # --------------------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_vehicle_types', start=True)
         df: SparkDataFrame = (
-                self.spark.read.format('delta').load(f'{spark_path}/data/warehouse/silver.db/divvy_vehicle_types')
+                self.spark.read.format('delta').load(table_path('silver', 'divvy_vehicle_types'))
                     .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP')).alias('as_is')
                     .join(
-                        self.spark.read.format('delta').load(f'{spark_path}/data/warehouse/silver.db/divvy_vehicle_types')
+                        self.spark.read.format('delta').load(table_path('silver', 'divvy_vehicle_types'))
                             .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP'))
                             .agg({"last_updated_ts": "max"})
                             .withColumnRenamed('max(last_updated_ts)', 'last_updated_ts')
@@ -365,11 +365,11 @@ class Gold(Now):
         # --------------------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message='SAVING DATA | gold.divvy_vehicle_types', start=True)
         delta_table_silver = DeltaTable.forPath(sparkSession=self.spark,
-                                                path=f'{spark_path}/data/warehouse/gold.db/divvy_vehicle_types')
+                                                path=table_path('gold', 'divvy_vehicle_types'))
 
         (delta_table_silver
          .alias('as_is')
-         .merge(df.distinct().alias('as_now'), 'as_is.vehicle_type_id = as_now.vehicle_type_id')
+         .merge(df.dropDuplicates(['vehicle_type_id']).alias('as_now'), 'as_is.vehicle_type_id = as_now.vehicle_type_id')
          .whenMatchedUpdate(
             set={
                 'form_factor': 'as_now.form_factor',

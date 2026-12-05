@@ -5,7 +5,7 @@ from pyspark.sql import SparkSession
 from pyspark.sql.functions import lit
 from common.DeltaSpark import DeltaSpark
 from olist.utils.logo import olist_logo, spark_logo
-from olist.utils.paths import raw_bronze, spark_path
+from olist.utils.paths import raw_bronze
 from common.utils import Now, delta_logos, safe_save_to_delta
 
 
@@ -54,6 +54,7 @@ class Bronze(Now):
                                table_name=_table_name,
                                mode='overwrite',
                                merge_schema=True,
-                               partition_by='dat_ref_carga')
+                               partition_by='dat_ref_carga',
+                               replace_where=f"dat_ref_carga = '{self.TODAY}'")
         self.log_message(show=self._SHOW_LOG, message=f'STARTING TO LOAD CSV FROM {path} | OK', end=True)
         return True

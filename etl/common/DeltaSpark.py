@@ -2,6 +2,7 @@ from pathlib import Path
 from typing import Dict, List
 from pyspark.sql import SparkSession
 from .utils import Now
+from .paths import WAREHOUSE_PATH
 
 
 class DeltaSpark(Now):
@@ -12,19 +13,17 @@ class DeltaSpark(Now):
 
     # Default Configuration
     DEFAULT_APP_NAME = 'PySparkDelta'
-    DEFAULT_WAREHOUSE = '/opt/spark/data/warehouse'
+    DEFAULT_WAREHOUSE = WAREHOUSE_PATH
 
     # Delta & Spark Configs
     _SPARK_CONFIGS = {
         "spark.eventLog.enabled": "false",
-        "spark.jars.packages": "io.delta:delta-spark_2.13:4.0.0",
         "spark.sql.extensions": "io.delta.sql.DeltaSparkSessionExtension",
         "spark.sql.catalog.spark_catalog": "org.apache.spark.sql.delta.catalog.DeltaCatalog",
         # "spark.submit.deployMode": "client"
     }
 
     _SPARK_CONFIGS_SET = {
-        "spark.databricks.delta.schema.autoMerge.enabled": "true",
         "spark.databricks.delta.retryCommitAttempts": "10",
         "spark.databricks.delta.retry.maxAttempts": "5",
         "spark.databricks.delta.retriesOnMetadataChangedException": "true",
@@ -41,7 +40,6 @@ class DeltaSpark(Now):
         self._warehouse_path = Path(warehouse_dir)
         self._show_logs = False
 
-        print(self._SPARK_CONFIGS_SET)
 
     def initialize(self, recover_metadata: bool = False) -> SparkSession:
         """

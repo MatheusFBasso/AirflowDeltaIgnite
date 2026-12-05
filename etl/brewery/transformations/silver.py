@@ -1,7 +1,9 @@
 from brewery.utils.paths import raw_bronze as bronze_path_raw_data
+from common.paths import table_path
 from pyspark.sql import SparkSession
+from pyspark.sql import DataFrame as SparkDataFrame
 from pyspark.sql.functions import lit, col, when, concat, trim, lower, initcap, regexp_replace
-from pyspark.sql.types import StringType, StructType, StructField, DateType, TimestampType, IntegerType, DoubleType
+from pyspark.sql.types import StringType, StructType, StructField, DateType, DoubleType
 from datetime import datetime
 from delta.tables import DeltaTable
 from brewery.utils.logo import spark_logo, brewery_logo
@@ -45,22 +47,13 @@ class Silver(Now):
         else:
             self.spark: SparkSession = spark
 
-    def execute(self):
-
-        self.log_message(show=self._SHOW_LOG,
-                         message='STARTING', start=True, end=True, sep='=')
-
-        self.log_message(show=self._SHOW_LOG, message='READING RAW FILES', start=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        df = self.spark.read.schema(self._SCHEMA_RAW_DATA).json(bronze_path_raw_data, multiLine=True)
-
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='READING RAW FILES | OK', end=True)
+    def transform(self, df: SparkDataFrame) -> SparkDataFrame:
+        """Validates the primary key and standardizes the raw brewery columns."""
         self.log_message(show=self._SHOW_LOG, message='VALIDANTING PK', start=True)
         # --------------------------------------------------------------------------------------------------------------
 
-        assert df.select('id').groupBy('id').count().filter(col('count') > 1).collect() == [], 'ID IS DUPLICATED'
+        if not df.groupBy('id').count().filter(col('count') > 1).isEmpty():
+            raise ValueError('ID IS DUPLICATED')
 
         # --------------------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message='VALIDANTING PK | OK', end=True)
@@ -124,7 +117,7 @@ class Silver(Now):
                .withColumn('latitude',
                            regexp_replace('latitude', ',', '.').cast(DoubleType())) \
                .withColumn('longitude',
-                           regexp_replace('latitude', ',', '.').cast(DoubleType())) \
+                           regexp_replace('longitude', ',', '.').cast(DoubleType())) \
                .withColumn('latitude',
                            when((col('latitude') > 90) | (col('latitude') < -90), 0.0
                                 ).otherwise(col('latitude'))) \
@@ -132,7 +125,7 @@ class Silver(Now):
                            when((col('longitude') > 180) | (col('longitude') < -180), 0.0
                                 ).otherwise(col('longitude'))) \
                .withColumn('latitude', col('latitude').cast(DoubleType())) \
-               .withColumn('longitude', col('latitude').cast(DoubleType()))
+               .withColumn('longitude', col('longitude').cast(DoubleType()))
         # --------------------------------------------------------------------------------------------------------------
 
         # THOUGH AN INITIAL ANALYSIS THE COLUMN "state_province" IS THE SAME AS THE COLUMN "state", SO WE CAN DROP IT
@@ -140,73 +133,61 @@ class Silver(Now):
 
         # --------------------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message='DATA TREATMENT | OK', end=True)
+        return df
+
+    def execute(self):
+
+        self.log_message(show=self._SHOW_LOG,
+                         message='STARTING', start=True, end=True, sep='=')
+
+        self.log_message(show=self._SHOW_LOG, message='READING RAW FILES', start=True)
+        # --------------------------------------------------------------------------------------------------------------
+
+        df = self.spark.read.schema(self._SCHEMA_RAW_DATA).json(bronze_path_raw_data, multiLine=True)
+
+        # --------------------------------------------------------------------------------------------------------------
+        self.log_message(show=self._SHOW_LOG, message='READING RAW FILES | OK', end=True)
+        df = self.transform(df)
+
         # --------------------------------------------------------------------------------------------------------------
         lit_date = datetime.strptime(Now().now(), "%Y-%m-%d %H:%M:%S").strftime('%Y-%m-%d')
         df = df.withColumn("date_ref_carga", lit(lit_date).cast(DateType()))
-        del lit_date
         # --------------------------------------------------------------------------------------------------------------
 
         if df.count() > 0:
             self.log_message(show=self._SHOW_LOG, message='SAVING DAILY TABLE', start=True)
-            df.write\
-              .format('delta')\
-              .mode('append') \
-              .option("overwriteSchema", "True") \
-              .option('silver.brewery_daily', 'data/warehouse/')\
-              .partitionBy('date_ref_carga')\
-              .save('data/warehouse/silver.db/brewery_daily')
+            # replace only today's partition, so several runs on the same day don't duplicate rows
+            writer = df.write.format('delta').partitionBy('date_ref_carga')
+            if DeltaTable.isDeltaTable(self.spark, table_path('silver', 'brewery_daily')):
+                writer = writer.mode('overwrite').option('replaceWhere', f"date_ref_carga = '{lit_date}'")
+            else:
+                writer = writer.mode('append')
+            writer.save(table_path('silver', 'brewery_daily'))
             self.log_message(show=self._SHOW_LOG, message='SAVING DAILY TABLE | OK', end=True)
         # --------------------------------------------------------------------------------------------------------------
-            if not DeltaTable.isDeltaTable(self.spark, 'data/warehouse/silver.db/brewery'):
+            if not DeltaTable.isDeltaTable(self.spark, table_path('silver', 'brewery')):
                 self.log_message(show=self._SHOW_LOG, message='SAVING BREWERY TABLE | FIRST EXECUTION', start=True)
                 df.write \
                     .format('delta') \
                     .mode('append') \
                     .option("overwriteSchema", "True") \
-                    .option('silver.brewery', 'data/warehouse/') \
                     .partitionBy('date_ref_carga') \
-                    .save('data/warehouse/silver.db/brewery')
+                    .save(table_path('silver', 'brewery'))
                 self.log_message(show=self._SHOW_LOG, message='SAVING BREWERY TABLE | FIRST EXECUTION | OK',
                                  end=True)
 
             else:
 
                 self.log_message(show=self._SHOW_LOG, message='UPSERT BREWERY TABLE', start=True)
-                deltaTableSilver = DeltaTable.forPath(sparkSession=self.spark, path='data/warehouse/silver.db/brewery')
-
-                deltaTableSilver.alias('as_is').merge(df.alias('as_now'), 'as_is.id = as_now.id'
-                ).whenMatchedUpdate(
-                    set={
-                            'brewery_type': 'as_now.brewery_type',
-                            'city': 'as_now.city',
-                            'country': 'as_now.country',
-                            'latitude': 'as_now.latitude',
-                            'longitude': 'as_now.longitude',
-                            'name': 'as_now.name',
-                            'phone': 'as_now.phone',
-                            'postal_code': 'as_now.postal_code',
-                            'state': 'as_now.state',
-                            'street': 'as_now.street',
-                            'website_url': 'as_now.website_url',
-                            'address': 'as_now.address',
-                            'date_ref_carga': 'as_now.date_ref_carga'}
-                ).whenNotMatchedInsert(
-                    values={
-                            'id': 'as_now.id',
-                            'brewery_type': 'as_now.brewery_type',
-                            'city': 'as_now.city',
-                            'country': 'as_now.country',
-                            'latitude': 'as_now.latitude',
-                            'longitude': 'as_now.longitude',
-                            'name': 'as_now.name',
-                            'phone': 'as_now.phone',
-                            'postal_code': 'as_now.postal_code',
-                            'state': 'as_now.state',
-                            'street': 'as_now.street',
-                            'website_url': 'as_now.website_url',
-                            'address': 'as_now.address',
-                            'date_ref_carga': 'as_now.date_ref_carga'}
-                ).execute()
+                # only rows that changed are rewritten; unchanged rows keep their date_ref_carga
+                cols = [c for c in df.columns if c != 'id']
+                changed = ' OR '.join(f'NOT (as_is.{c} <=> as_now.{c})' for c in cols if c != 'date_ref_carga')
+                (DeltaTable.forPath(sparkSession=self.spark, path=table_path('silver', 'brewery'))
+                    .alias('as_is')
+                    .merge(df.alias('as_now'), 'as_is.id = as_now.id')
+                    .whenMatchedUpdate(condition=changed, set={c: f'as_now.{c}' for c in cols})
+                    .whenNotMatchedInsert(values={c: f'as_now.{c}' for c in df.columns})
+                    .execute())
 
                 self.log_message(show=self._SHOW_LOG, message='UPSERT BREWERY TABLE | OK', end=True)
 

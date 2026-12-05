@@ -1,10 +1,7 @@
-pip
-apache-airflow==2.10.2
+# Extra libraries for the Airflow image (Dockerfile.airflow).
+# Airflow, PySpark and Delta versions come from .env as build args.
 apache-airflow-providers-apache-spark==4.8.0
-pyspark==4.0.1
-delta-spark==4.0.0
 requests==2.32.5
 pyarrow==22.0.0
 pandas==2.3.3
 polars==1.34.0
-glob2==0.7

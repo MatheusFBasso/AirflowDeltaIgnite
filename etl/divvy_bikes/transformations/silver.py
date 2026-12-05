@@ -1,11 +1,11 @@
 from datetime import datetime
+from common.paths import table_path
 from pyspark.sql import SparkSession
 from common.DeltaSpark import DeltaSpark
-from divvy_bikes.utils.paths import spark_path
 from pyspark.sql.functions import explode, col, max
 from pyspark.sql import DataFrame as SparkDataFrame
 from divvy_bikes.utils.logo import divvy_logo, spark_logo
-from common.utils import Now, delta_logos, safe_save_to_delta
+from common.utils import Now, delta_logos, append_new, raise_if_empty
 from pyspark.sql.types import DoubleType, StringType, BooleanType, TimestampType, LongType
 
 
@@ -22,7 +22,7 @@ class Silver(Now):
         delta_logos('silver')
         divvy_logo()
         spark_logo()
-        print(self._START_TIME)
+        self.log_message(show=self._SHOW_LOG, message=f'START TIME | {self._START_TIME}')
 
     def silver_bike_status(self):
         # --------------------------------------------------------------------------------------------------------------
@@ -30,14 +30,14 @@ class Silver(Now):
 
         df: SparkDataFrame = (
             self.spark.read.format("delta")
-            .load(f'{spark_path}/data/warehouse/bronze.db/divvy_bikes')
+            .load(table_path('bronze', 'divvy_bikes'))
             .filter(col('type') == 'bike_status')
             .orderBy('last_updated_ts', ascending=False)
         )
         df: SparkDataFrame = df.filter(col('last_updated_ts') == df.select(max('last_updated_ts')).collect()[0][0])
         df: SparkDataFrame = df.select(explode('data.bikes').alias('bikes'), 'last_updated').distinct()
 
-        assert df.count() > 1, 'No Data'
+        raise_if_empty(df)
 
         self.log_message(show=self._SHOW_LOG, message='READING RAW FILES | OK', end=True)
         # --------------------------------------------------------------------------------------------------------------
@@ -59,12 +59,8 @@ class Silver(Now):
         # --------------------------------------------------------------------------------------------------------------
 
         # --------------------------------------------------------------------------------------------------------------
-        safe_save_to_delta(df=df,
-                           delta_layer='silver',
-                           table_name='divvy_bikes_status',
-                           mode='append',
-                           spark_path=spark_path,
-                           merge_schema=True)
+        append_new(self.spark, df, table_path('silver', 'divvy_bikes_status'),
+                   keys=['bike_id', 'last_updated'])
         # --------------------------------------------------------------------------------------------------------------
 
         self.spark.stop()
@@ -75,14 +71,14 @@ class Silver(Now):
 
         df = (
             self.spark.read.format("delta")
-            .load(f'{spark_path}/data/warehouse/bronze.db/divvy_bikes')
+            .load(table_path('bronze', 'divvy_bikes'))
             .filter(col('type') == 'station_information')
             .orderBy('last_updated_ts', ascending=False)
         )
         df = df.filter(col('last_updated_ts') == df.select(max('last_updated_ts')).collect()[0][0])
         df = df.select(explode('data.stations').alias('stations'), 'last_updated').distinct()
 
-        assert df.count() > 1, 'No Data'
+        raise_if_empty(df)
 
         self.log_message(show=self._SHOW_LOG, message='READING RAW FILES | OK', end=True)
         # --------------------------------------------------------------------------------------------------------------
@@ -102,12 +98,8 @@ class Silver(Now):
         # --------------------------------------------------------------------------------------------------------------
 
         # --------------------------------------------------------------------------------------------------------------
-        safe_save_to_delta(df=df,
-                           delta_layer='silver',
-                           table_name='divvy_station_information',
-                           mode='append',
-                           spark_path=spark_path,
-                           merge_schema=True)
+        append_new(self.spark, df, table_path('silver', 'divvy_station_information'),
+                   keys=['station_id', 'last_updated'])
         # --------------------------------------------------------------------------------------------------------------
 
         self.spark.stop()
@@ -118,14 +110,14 @@ class Silver(Now):
 
         df = (
             self.spark.read.format("delta")
-            .load(f'{spark_path}/data/warehouse/bronze.db/divvy_bikes')
+            .load(table_path('bronze', 'divvy_bikes'))
             .filter(col('type') == 'station_status')
             .orderBy('last_updated_ts', ascending=False)
         )
         df = df.filter(col('last_updated_ts') == df.select(max('last_updated_ts')).collect()[0][0])
         df = df.select(explode('data.stations').alias('stations'), 'last_updated').distinct()
 
-        assert df.count() > 1, 'No Data'
+        raise_if_empty(df)
 
         self.log_message(show=self._SHOW_LOG, message='READING RAW FILES | OK', end=True)
         # --------------------------------------------------------------------------------------------------------------
@@ -154,12 +146,8 @@ class Silver(Now):
         # --------------------------------------------------------------------------------------------------------------
 
         # --------------------------------------------------------------------------------------------------------------
-        safe_save_to_delta(df=df,
-                           delta_layer='silver',
-                           table_name='divvy_station_status',
-                           mode='append',
-                           spark_path=spark_path,
-                           merge_schema=True)
+        append_new(self.spark, df, table_path('silver', 'divvy_station_status'),
+                   keys=['station_id', 'last_updated'])
         # --------------------------------------------------------------------------------------------------------------
 
         # --------------------------------------------------------------------------------------------------------------
@@ -171,14 +159,14 @@ class Silver(Now):
 
         df = (
             self.spark.read.format("delta")
-            .load(f'{spark_path}/data/warehouse/bronze.db/divvy_bikes')
+            .load(table_path('bronze', 'divvy_bikes'))
             .filter(col('type') == 'system_pricing_plan')
             .orderBy('last_updated_ts', ascending=False)
         )
         df = df.filter(col('last_updated_ts') == df.select(max('last_updated_ts')).collect()[0][0])
         df = df.select(explode('data.plans').alias('plans'), 'last_updated').distinct()
 
-        assert df.count() > 1, 'No Data'
+        raise_if_empty(df)
 
         self.log_message(show=self._SHOW_LOG, message='READING RAW FILES | OK', end=True)
         # --------------------------------------------------------------------------------------------------------------
@@ -199,12 +187,8 @@ class Silver(Now):
         # --------------------------------------------------------------------------------------------------------------
 
         # --------------------------------------------------------------------------------------------------------------
-        safe_save_to_delta(df=df,
-                           delta_layer='silver',
-                           table_name='divvy_system_pricing_plan',
-                           mode='append',
-                           spark_path=spark_path,
-                           merge_schema=True)
+        append_new(self.spark, df, table_path('silver', 'divvy_system_pricing_plan'),
+                   keys=['plan_id', 'last_updated'])
         # --------------------------------------------------------------------------------------------------------------
 
     def silver_vehicle_types(self):
@@ -213,14 +197,14 @@ class Silver(Now):
 
         df = (
             self.spark.read.format("delta")
-            .load(f'{spark_path}/data/warehouse/bronze.db/divvy_bikes')
+            .load(table_path('bronze', 'divvy_bikes'))
             .filter(col('type') == 'vehicle_types')
             .orderBy('last_updated_ts', ascending=False)
         )
         df = df.filter(col('last_updated_ts') == df.select(max('last_updated_ts')).collect()[0][0])
         df = df.select(explode('data.vehicle_types').alias('vehicle_types'), 'last_updated').distinct()
 
-        assert df.count() > 1, 'No Data'
+        raise_if_empty(df)
 
         self.log_message(show=self._SHOW_LOG, message='READING RAW FILES | OK', end=True)
         # --------------------------------------------------------------------------------------------------------------
@@ -233,18 +217,14 @@ class Silver(Now):
                        col('last_updated').cast(LongType()).alias('last_updated'),
                        )
 
-        assert df.count() > 1, 'No Data'
+        raise_if_empty(df)
 
         self.log_message(show=self._SHOW_LOG, message='TRANSFORMING DATA | OK', end=True)
         # --------------------------------------------------------------------------------------------------------------
 
         # --------------------------------------------------------------------------------------------------------------
-        safe_save_to_delta(df=df,
-                           delta_layer='silver',
-                           table_name='divvy_vehicle_types',
-                           mode='append',
-                           spark_path=spark_path,
-                           merge_schema=True)
+        append_new(self.spark, df, table_path('silver', 'divvy_vehicle_types'),
+                   keys=['vehicle_type_id', 'last_updated'])
         # --------------------------------------------------------------------------------------------------------------
 
         self.spark.stop()

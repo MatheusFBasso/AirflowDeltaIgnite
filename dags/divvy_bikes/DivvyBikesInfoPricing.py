@@ -1,36 +1,17 @@
 import pendulum
-from airflow import DAG
 from datetime import timedelta
-from common.utils import get_bash_command
+from airflow import DAG
 from airflow.utils.task_group import TaskGroup
 from airflow.operators.bash import BashOperator
 from airflow.operators.python import PythonOperator
-from divvy_bikes.utils.classes_call import DivvyBikesCall
+from common.utils import get_bash_command
+from common.airflow_tasks import spark_task
+from divvy_bikes.apis.divvy_bikes import DivvyBikes
 from divvy_bikes.utils.paths import raw_bronze as BRONZE_PATH_RAW_DATA
-from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
+
+EXTRACTIONS = ['station_information', 'system_pricing_plan', 'vehicle_types']
 
 
-# List of extraction types with their specific paths
-extractions = [
-    {
-        'id': 'station_information',
-        'path_suffix': 'station_information',
-        'python_callable': lambda **kwargs: DivvyBikesCall('get_raw_data', **kwargs)
-    },
-    {
-        'id': 'system_pricing_plan',
-        'path_suffix': 'system_pricing_plan',
-        'python_callable': lambda **kwargs: DivvyBikesCall('get_raw_data', **kwargs)
-    },
-    {
-        'id': 'vehicle_types',
-        'path_suffix': 'vehicle_types',
-        'python_callable': lambda **kwargs: DivvyBikesCall('get_raw_data', **kwargs)
-    }
-]
-
-
-# DAG definition
 with DAG(
     dag_id='DivvyBikesDagInfoPricing',
     schedule='0 9 * * *',
@@ -41,95 +22,38 @@ with DAG(
     description='Divvy Bikes DAG for multi-hop architecture in Spark Delta Tables.',
     tags=['DivvyBikes', 'DeltaTable', 'Spark', 'Information', 'Pricing'],
     params={
-        'base_path': f'/opt/airflow/{BRONZE_PATH_RAW_DATA}',
+        'base_path': BRONZE_PATH_RAW_DATA,
         'file_pattern': 'extracted_at_*',
         'n_days': '2',
     },
     dagrun_timeout=timedelta(minutes=5.0),
 ) as dag:
-    # Dynamically create tasks for each extraction type
-    for extraction in extractions:
-        with TaskGroup(group_id=extraction['id']) as tg:
+    for extraction in EXTRACTIONS:
+        with TaskGroup(group_id=extraction):
             pre_clean = BashOperator(
-                task_id=f'pre_clean_{extraction["id"]}',
-                bash_command=get_bash_command(path_name=extraction['path_suffix'], is_post=False)
+                task_id=f'pre_clean_{extraction}',
+                bash_command=get_bash_command(path_name=extraction, is_post=False)
             )
 
             extract_task = PythonOperator(
-                task_id=f'extract_{extraction["id"]}',
-                python_callable=extraction['python_callable'],
-                op_kwargs={'func': extraction["id"]},
+                task_id=f'extract_{extraction}',
+                python_callable=lambda func: DivvyBikes().initialize(func=func),
+                op_kwargs={'func': extraction},
                 max_active_tis_per_dag=1,
             )
 
-            bronze_task = SparkSubmitOperator(
-                task_id=f'bronze_{extraction["id"]}',
-                application='/opt/airflow/etl/divvy_bikes/transformations/bronze_to_delta.py',
-                conn_id='spark_conn',
-                deploy_mode='client',
-                executor_cores=3,
-                total_executor_cores=3,
-                driver_memory='5G',
-                executor_memory='5G',
-                conf={
-                    "spark.sql.extensions": "io.delta.sql.DeltaSparkSessionExtension",
-                    "spark.sql.catalog.spark_catalog": "org.apache.spark.sql.delta.catalog.DeltaCatalog",
-                    "spark.sql.debug.maxToStringFields": "1000"
-                },
-                packages="io.delta:delta-spark_2.13:4.0.0",
-                name=f'divvy-bronze-{extraction["id"]}',
-                verbose=False,
-                application_args=[extraction['id']],
-                dag=dag
-            )
+            bronze_task = spark_task(f'bronze_{extraction}', 'divvy_bikes/transformations/bronze_to_delta.py',
+                                     args=[extraction], name=f'divvy-bronze-{extraction}')
 
-            silver_task = SparkSubmitOperator(
-                task_id=f'silver_{extraction["id"]}',
-                application='/opt/airflow/etl/divvy_bikes/transformations/silver_to_delta.py',
-                conn_id='spark_conn',
-                deploy_mode='client',
-                executor_cores=3,
-                total_executor_cores=3,
-                driver_memory='5G',
-                executor_memory='5G',
-                conf={
-                    "spark.sql.extensions": "io.delta.sql.DeltaSparkSessionExtension",
-                    "spark.sql.catalog.spark_catalog": "org.apache.spark.sql.delta.catalog.DeltaCatalog",
-                    "spark.sql.debug.maxToStringFields": "1000"
-                },
-                packages="io.delta:delta-spark_2.13:4.0.0",
-                name=f'divvy-silver-{extraction["id"]}',
-                verbose=False,
-                application_args=['silver_' + extraction['id']],
-                dag=dag
-            )
+            silver_task = spark_task(f'silver_{extraction}', 'divvy_bikes/transformations/silver_to_delta.py',
+                                     args=[f'silver_{extraction}'], name=f'divvy-silver-{extraction}')
 
-
-            gold_task = SparkSubmitOperator(
-                task_id=f'gold_{extraction["id"]}',
-                application='/opt/airflow/etl/divvy_bikes/transformations/gold_to_delta.py',
-                conn_id='spark_conn',
-                deploy_mode='client',
-                executor_cores=3,
-                total_executor_cores=3,
-                driver_memory='5G',
-                executor_memory='5G',
-                conf={
-                    "spark.sql.extensions": "io.delta.sql.DeltaSparkSessionExtension",
-                    "spark.sql.catalog.spark_catalog": "org.apache.spark.sql.delta.catalog.DeltaCatalog",
-                    "spark.sql.debug.maxToStringFields": "1000"
-                },
-                packages="io.delta:delta-spark_2.13:4.0.0",
-                name=f'divvy-gold-{extraction["id"]}',
-                verbose=False,
-                application_args=['gold_' + extraction['id']],
-                dag=dag
-            )
+            gold_task = spark_task(f'gold_{extraction}', 'divvy_bikes/transformations/gold_to_delta.py',
+                                   args=[f'gold_{extraction}'], name=f'divvy-gold-{extraction}')
 
             post_clean = BashOperator(
-                task_id=f'post_clean_{extraction["id"]}',
-                bash_command=get_bash_command(path_name=extraction['path_suffix'], is_post=True)
+                task_id=f'post_clean_{extraction}',
+                bash_command=get_bash_command(path_name=extraction, is_post=True)
             )
 
-            # Chain tasks: pre_clean >> extract >> bronze >> post_clean
             pre_clean >> extract_task >> bronze_task >> silver_task >> gold_task >> post_clean

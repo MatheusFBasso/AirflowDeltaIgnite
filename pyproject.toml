@@ -1,0 +1,32 @@
+[project]
+name = "airflowdeltaignite"
+version = "0.1.0"
+description = "Local data platform with Airflow, Spark and Delta Lake"
+requires-python = ">=3.12"
+# Local environment for tests, lint and notebooks (uv sync).
+# The Docker images take their versions from .env and requirements.txt.
+dependencies = [
+    "pyspark==4.0.1",
+    "delta-spark==4.0.0",
+    "requests>=2.32",
+]
+
+[dependency-groups]
+dev = [
+    "jupyterlab>=4.5.7",
+    "pytest>=8.3",
+    "ruff>=0.8",
+]
+
+[tool.pytest.ini_options]
+pythonpath = ["etl"]
+testpaths = ["tests"]
+markers = ["delta: needs the Delta Lake jar (downloaded from Maven)"]
+
+[tool.ruff]
+target-version = "py312"
+line-length = 120
+extend-exclude = ["notebooks"]
+
+[tool.ruff.lint]
+select = ["E9", "F"]

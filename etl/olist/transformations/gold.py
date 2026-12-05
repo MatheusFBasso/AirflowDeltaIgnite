@@ -1,4 +1,5 @@
 from common.utils import Now, delta_logos, safe_save_to_delta
+from common.paths import table_path
 from pyspark.sql import SparkSession
 from pyspark.sql.functions import col, when, lit, datediff
 from common.DeltaSpark import DeltaSpark
@@ -29,10 +30,10 @@ class Gold(Now):
         self.log_message(show=self._SHOW_LOG, message=f'LOADING SILVER | {table_name}', start=True)
         df: SparkDataFrame = self.spark.read\
                                  .format('delta')\
-                                 .load(f"{spark_path}/data/warehouse/silver.db/{table_name}")
+                                 .load(table_path('silver', table_name))
 
         if view_name is None and return_df is True:
-            self.log_message(show=self._SHOW_LOG, message=f'returning spark dataframe', sep='.')
+            self.log_message(show=self._SHOW_LOG, message='returning spark dataframe', sep='.')
 
         elif view_name is not None and return_df is False:
             self.log_message(show=self._SHOW_LOG, message=f'creating view {view_name}', sep='.')
@@ -42,7 +43,7 @@ class Gold(Now):
             return None
 
         else:
-            self.log_message(show=self._SHOW_LOG, message=f'returning spark dataframe', sep='.')
+            self.log_message(show=self._SHOW_LOG, message='returning spark dataframe', sep='.')
             self.log_message(show=self._SHOW_LOG, message=f'creating view {view_name}', sep='.')
             df.createOrReplaceTempView(view_name)
             self.log_message(show=self._SHOW_LOG, message=f'creating view {view_name} | OK', sep='.')
@@ -52,7 +53,7 @@ class Gold(Now):
 
 
     def create_orders_diff(self, orders_df: SparkDataFrame) -> SparkDataFrame:
-        self.log_message(show=self._SHOW_LOG, message=f'CREATING ORDERS DIFF', start=True)
+        self.log_message(show=self._SHOW_LOG, message='CREATING ORDERS DIFF', start=True)
         df = (orders_df.
              withColumn('delivery_diff_promissed',
                         datediff(
@@ -62,7 +63,7 @@ class Gold(Now):
              select('order_id', 'customer_id', 'delivery_diff_promissed').
              where(col('delivery_diff_promissed').isNotNull())
              )
-        self.log_message(show=self._SHOW_LOG, message=f'CREATING ORDERS DIFF | OK', end=True)
+        self.log_message(show=self._SHOW_LOG, message='CREATING ORDERS DIFF | OK', end=True)
         return df
 
 
@@ -70,7 +71,7 @@ class Gold(Now):
         # -- Step 1 ----------------------------------------------------------------------------------------------------
         self.log_message(show=self._SHOW_LOG, message='LOADING ORDERS', start=True)
         df_orders: SparkDataFrame = self.spark.read.format('delta')\
-                                        .load(f'{spark_path}/data/warehouse/silver.db/olist_orders_dataset')
+                                        .load(table_path('silver', 'olist_orders_dataset'))
         self.log_message(show=self._SHOW_LOG, message='LOADING ORDERS | OK', end=True)
         # --------------------------------------------------------------------------------------------------------------
 
@@ -122,7 +123,6 @@ class Gold(Now):
                            table_name='olist_delivery_time_table',
                            spark_path=spark_path)
         # --------------------------------------------------------------------------------------------------------------
-        print('')
 
         return True
 
@@ -140,7 +140,7 @@ class Gold(Now):
         # --------------------------------------------------------------------------------------------------------------
 
         # -- Step 3 ----------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message=f'APLLYING BUSINESS RULES', start=True)
+        self.log_message(show=self._SHOW_LOG, message='APLLYING BUSINESS RULES', start=True)
         df = self.spark.sql("""
         WITH
 
@@ -209,7 +209,7 @@ class Gold(Now):
         ORDER BY total DESC, sf.n_pedidos DESC
         """)
 
-        self.log_message(show=self._SHOW_LOG, message=f'APLLYING BUSINESS RULES | OK', end = True)
+        self.log_message(show=self._SHOW_LOG, message='APLLYING BUSINESS RULES | OK', end = True)
         # --------------------------------------------------------------------------------------------------------------
 
         # -- Step 4 ----------------------------------------------------------------------------------------------------
@@ -220,5 +220,4 @@ class Gold(Now):
                            partition_by='date_ref_carga')
         # --------------------------------------------------------------------------------------------------------------
 
-        print('')
         return True

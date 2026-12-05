@@ -49,7 +49,7 @@ class GhibliAPI(Now):
         """
         self.log_message(show=self._SHOW_LOG, message=f"Starting extraction for: {self.endpoint}", start=True)
 
-        resp = requests.get(f"{self._BASE_URL}{self.endpoint}")
+        resp = requests.get(f"{self._BASE_URL}{self.endpoint}", timeout=30)
         resp.raise_for_status()
 
         self.log_message(show=self._SHOW_LOG, message=f"Extraction successful: {self.endpoint}", end=True)

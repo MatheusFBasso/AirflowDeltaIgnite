@@ -1,0 +1,11 @@
+# Apache Superset with DuckDB, which reads the warehouse's Delta tables directly (delta_scan): no Spark involved.
+# The icu (time zones) and delta extensions are installed at build time, in a folder outside the superset-home volume.
+# The py312 tag is the lean image on Python 3.12: the plain lean one has Python 3.10, and DuckDB 2 needs 3.11+.
+ARG SUPERSET_VERSION=6.1.0
+FROM apache/superset:${SUPERSET_VERSION}-py312
+
+USER root
+RUN . /app/.venv/bin/activate && uv pip install --no-cache-dir duckdb==2.0.1 duckdb-engine==0.17.0 && \
+    python -c "import duckdb; duckdb.connect(config={'extension_directory': '/app/duckdb_extensions'}).execute('INSTALL icu; INSTALL delta')" && \
+    chown -R superset /app/duckdb_extensions
+USER superset

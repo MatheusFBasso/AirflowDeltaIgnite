@@ -64,4 +64,23 @@ of them. The useful history is per area, so:
   snapshot without vehicles at the station counts as zero), `avg_range_m` and `snapshots`. A vehicle belongs to the
   closest station within 300 m (`station_id` null when there is none). Stations are compared only within a 0.01
   degree grid cell and its neighbours, so the distance check stays small. Each run recomputes the last hour already
-  in gold, which may have been partial, and adds the new ones.
+  in gold, which may have been partial, and adds the new ones.\r\n
+## Streaming station status
+
+`station_status` also runs as a stream, next to the batch DAG above:
+
+| Step | Code | Output |
+|---|---|---|
+| Producer | `streaming/producer.py` (`divvy-producer` container) | Kafka topic `divvy.station_status`: one message per station, key `station_id`, value the station JSON plus the feed's `last_updated`; a snapshot already sent is skipped |
+| Bronze | `streaming/transformations/station_status_tables.py` | `bronze.divvy_station_status_events`: streaming table, each run appends only the offsets not read before, with the Kafka timestamp, partition and offset |
+| Gold | same file | `gold.divvy_station_status_now`: materialized view, the newest message of each station, also stations that left the feed |
+| Gold | same file | `gold.divvy_system_availability`: materialized view, totals of the stations in service at each snapshot of the last 7 days (bikes, e-bikes, free docks, empty and full stations, `time_chicago`) |
+
+The pipeline is a Spark Declarative Pipeline (`streaming/spark-pipeline.yml`). It runs on the Spark Connect server,
+whose catalog is the Hive metastore in Postgres, and keeps the Kafka offsets in
+`data/pipelines/divvy_station_status`. The transformations are plain functions in `streaming/station_status.py`,
+tested in `tests/test_divvy_streaming.py`. They avoid `withColumn`, `struct('*')` and `dropDuplicates`, which hid the
+source table from the pipeline (see incident 8 in the README).
+
+The Superset dashboard "Divvy Bikes: stations now" (`superset/dashboards/divvy/`) maps the stations by availability
+and charts the last 24 hours from these gold tables.

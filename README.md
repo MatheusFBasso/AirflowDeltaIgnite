@@ -2,8 +2,10 @@
 **A lakehouse platform built from scratch: Apache Airflow 3, Spark 4 and Delta Lake running locally in Docker.**
 
 ![Airflow-3.4.0](https://img.shields.io/badge/Airflow-3.4.0-blue)
-![Spark-4.0.1](https://img.shields.io/badge/Spark-4.0.1-green)
-![Delta Lake-4.0.0](https://img.shields.io/badge/Delta_Lake-4.0.0-purple)
+![Spark-4.2.1](https://img.shields.io/badge/Spark-4.2.1-green)
+![Delta Lake-4.4.0](https://img.shields.io/badge/Delta_Lake-4.4.0-purple)
+![Kafka-4.4.0](https://img.shields.io/badge/Kafka-4.4.0-black)
+![Superset-6.1.0](https://img.shields.io/badge/Superset-6.1.0-teal)
 ![Python-3.12](https://img.shields.io/badge/Python-3.12-yellow)
 [![CI](https://github.com/MatheusFBasso/AirflowDeltaIgnite/actions/workflows/ci.yml/badge.svg)](https://github.com/MatheusFBasso/AirflowDeltaIgnite/actions/workflows/ci.yml)
 
@@ -14,9 +16,12 @@ concurrency, idempotent reruns and tests.
 
 - **Four pipelines, four kinds of source**: an API polled every 20 minutes (Divvy), a paginated API (Open Brewery DB),
   a per-endpoint API (Studio Ghibli) and a daily Kaggle download (Olist).
+- **Streaming next to batch**: Divvy station status flows through Kafka into a Spark Declarative Pipeline (streaming
+  table + materialized views), run through a Spark Connect server.
+- **BI on the lakehouse**: a Superset dashboard reads the gold Delta tables through DuckDB, kept as code in the repo.
 - **Idempotent by design**: every layer can be rerun or retried without duplicating data.
 - **Tested**: pytest with a local Spark + Delta session and GitHub Actions on every push.
-- **Documented failures**: three real incidents, with evidence, root cause and the fix, in
+- **Documented failures**: eight real incidents, with evidence, root cause and the fix, in
   [Incidents and lessons learned](#incidents-and-lessons-learned).
 
 ---
@@ -32,26 +37,37 @@ flowchart LR
         olist["Kaggle: Olist"]
     end
 
+    subgraph stream["Streaming"]
+        producer["divvy-producer<br/>every minute"]
+        kafka[("Kafka<br/>UI :8082")]
+    end
+
     subgraph airflow["Airflow 3 - LocalExecutor"]
         dagp["DAG processor"]
         sched["Scheduler"]
         api["API server + UI :8081"]
     end
 
-    subgraph spark["Spark 4 standalone"]
+    subgraph spark["Spark 4.2 standalone"]
         master["Master :8080"]
         worker["Worker"]
+        connect["Spark Connect server<br/>Declarative Pipelines"]
     end
 
     subgraph lake["Delta Lake - ./data/warehouse"]
         bronze[("bronze")] --> silver[("silver")] --> gold[("gold")]
     end
 
-    pg[("Postgres 16<br/>Airflow metadata")]
+    pg[("Postgres 16<br/>Airflow metadata<br/>Hive metastore")]
     jupyter["Jupyter :8888"]
+    superset["Superset :8088<br/>via DuckDB"]
     raw["raw JSON / CSV<br/>./data/raw_data"]
 
     sources -->|"extract task (Python)"| raw
+    divvy -->|"station_status"| producer --> kafka
+    kafka -->|"new offsets each run"| connect
+    connect --> worker
+    connect -->|"catalog"| pg
     sched -->|"spark-submit, client mode"| master
     master --> worker
     raw -->|"read by Spark"| worker
@@ -60,15 +76,22 @@ flowchart LR
     sched <--> api
     api --> pg
     jupyter --> lake
+    gold --> superset
 ```
 
 Each pipeline is a DAG of `pre_clean >> extract >> bronze >> silver >> gold >> post_clean`. The extract step runs in
 Python inside Airflow; every Spark step is a `spark-submit` created by one factory (`common.airflow_tasks.spark_task`),
 so connection, Delta settings and resources are defined once.
 
+Divvy station status also runs as a stream: `divvy-producer` publishes the feed to Kafka every minute, and each run of
+a Spark Declarative Pipeline (`etl/divvy_bikes/streaming/`) appends only the new messages to bronze and recomputes
+two gold materialized views. The pipeline runs through the Spark Connect server, whose catalog is a Hive metastore in
+Postgres. Superset reads the gold tables through DuckDB.
+
 | Pipeline | Source | Schedule | Docs |
 |---|---|---|---|
 | Divvy Bikes | Divvy GBFS feeds (Chicago) | every 20 min (status) / daily (info, pricing) | [docs/divvy.md](docs/divvy.md) |
+| Divvy station status stream | Kafka topic `divvy.station_status` | each pipeline run (manual for now) | [docs/divvy.md](docs/divvy.md#streaming-station-status) |
 | Brewery | Open Brewery DB API | daily | [docs/brewery.md](docs/brewery.md) |
 | Ghibli | Studio Ghibli API | daily | [docs/ghibli.md](docs/ghibli.md) |
 | Olist | Kaggle dataset | daily | [docs/olist.md](docs/olist.md) |
@@ -103,8 +126,10 @@ separate driver. Each Divvy feed therefore has its own bronze table instead of a
 **4. Spark in client mode, submitted by Airflow.**
 The driver runs in the scheduler container, so the Spark output lands in the Airflow task log and a failed job fails
 the task with its traceback.
-*Trade-off*: drivers use the scheduler's memory, so resources come from `.env` (`SPARK_DRIVER_MEMORY`, ...) and are
-sized for the data, not left at large defaults.
+*Trade-off*: drivers use the scheduler's memory, so every size comes from one plan (`etl/common/resources.py`): it
+reads the CPUs and memory Docker gives the containers and splits them between the other services, up to 3 drivers
+and the worker, with 1 core kept for the Spark Connect server; each task gets a third of the worker, so 3 tasks run
+side by side. On Windows and macOS that is Docker Desktop's VM, not the whole machine.
 
 **5. Checks fail the task instead of publishing bad data.**
 Unique id in Brewery silver, total of extracted breweries against the API's `/meta`, non-empty snapshots in Divvy and
@@ -118,6 +143,23 @@ job, once a table has 50 small files. A separate `OPTIMIZE` job would be a secon
 ([incident 3](#3-corrupted-delta-commits-with-two-writers-on-the-same-table)). The `DeltaMaintenance` DAG only runs
 `VACUUM` (daily, 7-day retention) with its log entries turned off, so it deletes old files without committing.
 *Trade-off*: the write that triggers a compaction takes longer, and time travel is limited to 7 days.
+
+**7. Station status as a stream: Kafka, a Declarative Pipeline and Spark Connect.**
+GBFS only shows the current state, so a minute that is not collected is lost. A producer collects every minute and
+Kafka keeps the messages for 7 days, so processing can be late, restart or replay without losing data. The pipeline
+is declarative (`@dp.table`, `@dp.materialized_view`): the streaming table reads only the offsets not read before
+(kept in its checkpoint) and the views are recomputed from it. Runs go through a long-running Spark Connect server
+on the cluster (a run takes seconds, with no JVM start), whose catalog is a Hive metastore in Postgres: the pipeline
+tables must outlive each run.
+*Trade-off*: four more services (Kafka, producer, Spark Connect, metastore-init), and open-source pipelines run when
+triggered, not continuously, so gold is as fresh as the last run.
+
+**8. Dashboards read Delta through DuckDB and live in the repo.**
+Superset queries the gold Delta files with DuckDB's `delta` extension: no Spark resources for BI and sub-second
+queries at this size. The dashboard is YAML in `superset/dashboards/`, imported on every start, so a fresh clone shows
+it.
+*Trade-off*: DuckDB is a second reader of the same files (safe: each query reads one Delta snapshot), and changes made
+in the Superset UI must be exported back into the folder.
 
 ---
 
@@ -188,6 +230,33 @@ job, once a table has 50 small files. A separate `OPTIMIZE` job would be a secon
 - **Guard**: `tests/test_olist_gold.py`.
 - **Lesson**: sum a fact at its own grain; joining two facts on a shared key multiplies the rows.
 
+### 7. The metastore deadlocked on its first table
+- **Symptom**: the first pipeline run stopped after `Starting run...`. Bronze had only its `CREATE TABLE` commit, and
+  the next run failed with `DELTA_CREATE_TABLE_WITH_NON_EMPTY_LOCATION`.
+- **Evidence**: in `pg_stat_activity` of the `metastore` database, one session was `idle in transaction` after
+  `INSERT INTO "TABLE_PARAMS"`, and another was waiting on a lock in
+  `ALTER TABLE "TBL_PRIVS" ADD CONSTRAINT ... REFERENCES "TBLS"`.
+- **Cause**: the metastore created its own tables on first use (`datanucleus.schema.autoCreateAll`). Saving the table
+  needed `TBL_PRIVS`, created on a second connection; its foreign key to `TBLS` waited for the open transaction that
+  was inserting into `TBLS`, which waited for it. Postgres cannot see the cycle, since one side waits on the client.
+  On Derby, used in the local tests, the same flow passed.
+- **Fix**: `metastore-init` creates the whole schema with Hive's own Postgres script, as `schematool` does; lazy
+  creation is off and schema verification on, so a missing schema fails at once instead of being created mid-query.
+- **Lesson**: on-the-fly schema creation is for an embedded test database; a shared one gets its schema up front.
+
+### 8. A materialized view one run behind its source
+- **Symptom**: after each run, `gold.divvy_station_status_now` showed the previous snapshot while bronze already had
+  the new one.
+- **Evidence**: the run log showed the view `PLANNING` before the streaming table had `COMPLETED`. A small pipeline
+  with one variant per view isolated the operations that caused it.
+- **Cause**: in Spark 4.2.1 Declarative Pipelines, a query using `withColumn`, `struct('*')` or `dropDuplicates` did not
+  register that it reads the events table, so the view ran in parallel and read bronze before the new commit.
+- **Fix**: the same logic with one `select` and a `groupBy` (`max` instead of `dropDuplicates`), with the fields
+  listed by name (`events.columns` is not allowed inside a pipeline query anyway).
+- **Guard**: the run log order: each view must start `PLANNING` after the table it reads has `COMPLETED`.
+- **Lesson**: a declarative graph is only as good as its dependency detection; check the order a run executes, not
+  only the numbers it produces.
+
 ---
 
 ## Getting Started
@@ -211,9 +280,21 @@ docker compose up --build -d
 | Spark Master | http://localhost:8080 |
 | Spark History | http://localhost:18080 |
 | Jupyter Lab | http://localhost:8888/?token=`<JUPYTER_TOKEN from .env>` |
+| Superset (Divvy dashboard) | http://localhost:8088 (login: `SUPERSET_ADMIN_USER`/`SUPERSET_ADMIN_PASSWORD` from `.env`, admin/admin by default) |
+| Kafka UI | http://localhost:8082 |
 
 New DAGs start paused: un-pause them in the Airflow UI and trigger a run. The Delta tables appear under
 `./data/warehouse`.
+
+The station status stream starts by itself (`divvy-producer`); run its pipeline with:
+
+```bash
+docker compose exec -e SPARK_REMOTE=sc://spark-connect:15002 airflow-scheduler \
+  python -m pyspark.pipelines.cli run --spec /opt/airflow/etl/divvy_bikes/streaming/spark-pipeline.yml
+```
+
+The Divvy dashboard needs its gold tables: one run of this pipeline and one of the `DivvyBikesDagInfoPricing` DAG
+(station names and positions).
 
 ### Sharing tables as CSV
 Trigger the `ExportCsv` DAG with the tables to export: a layer (`gold`, the default) or `layer.table` names, e.g.
@@ -253,9 +334,13 @@ Everything that changes between machines lives in `.env`:
 - **Versions**: `AIRFLOW_VERSION`, `SPARK_VERSION`, `DELTA_VERSION` are passed to both images as build args.
   After changing them, run `docker compose build`. Keep `pyproject.toml` on the same Spark and Delta versions.
 - **Spark resources**: `SPARK_WORKER_CORES`/`SPARK_WORKER_MEMORY` size the worker, and
-  `SPARK_EXECUTOR_CORES`/`SPARK_EXECUTOR_MEMORY`/`SPARK_DRIVER_MEMORY` are used by every Spark task.
-- **Secrets**: `AIRFLOW_SECRET_KEY`, `AIRFLOW_JWT_SECRET`, `AIRFLOW_FERNET_KEY`, `JUPYTER_TOKEN`, `KAGGLE_USERNAME`, `KAGGLE_KEY`.
-- **Logins**: `AIRFLOW_ADMIN_USER`, `AIRFLOW_ADMIN_PASSWORD` and `POSTGRES_PASSWORD`. Set them before the first start:
+  `SPARK_EXECUTOR_CORES`/`SPARK_EXECUTOR_MEMORY`/`SPARK_DRIVER_MEMORY` are used by every Spark task. `auto` (the
+  default) sizes them from what Docker gives the containers; a value such as `4` or `8g` overrides it. See the plan
+  with `docker compose exec spark-worker python3 /opt/spark/resources.py`.
+- **Secrets**: `AIRFLOW_SECRET_KEY`, `AIRFLOW_JWT_SECRET`, `AIRFLOW_FERNET_KEY`, `SUPERSET_SECRET_KEY`, `JUPYTER_TOKEN`,
+  `KAGGLE_USERNAME`, `KAGGLE_KEY`.
+- **Logins**: `AIRFLOW_ADMIN_USER`, `AIRFLOW_ADMIN_PASSWORD`, `SUPERSET_ADMIN_USER`, `SUPERSET_ADMIN_PASSWORD` and
+  `POSTGRES_PASSWORD`. Set them before the first start:
   later changes do not update the existing user or database.
 - **Spark connection**: defined by `AIRFLOW_CONN_SPARK_CONN` in `docker-compose.yml`, so it does not depend on the database.
 
@@ -286,13 +371,18 @@ AirflowDeltaIgnite/
 ├── docs/                   # One page per pipeline
 ├── etl/                    # ETL Python code (API clients, transformations)
 │   ├── benchmarks/         # Delta small files benchmark
-│   ├── common/             # Paths, Spark session, HTTP and Delta helpers, Airflow task factory
+│   ├── common/             # Paths, Spark session, HTTP and Delta helpers, Airflow task factory, metastore setup
+│   ├── divvy_bikes/streaming/  # Kafka producer and the Declarative Pipeline of the station status stream
 │   ├── exports/            # Delta tables to CSV files (data/exports)
 │   └── maintenance/        # VACUUM of every Delta table
 ├── notebooks/              # Jupyter notebooks for analysis
+├── superset/dashboards/    # Superset dashboards as YAML, imported on every start
 ├── tests/                  # Pytest suite
 ├── .env.example            # Template for .env: versions, secrets and Spark resources
 ├── docker-compose.yml      # All services
+├── Dockerfile*             # Spark, Airflow and Superset images
+├── install-jars.sh         # Delta, Kafka and Postgres jars added to Spark (both Spark images)
+├── with-metastore.sh       # Hive metastore settings for the Spark Connect server
 ├── pyproject.toml          # Local environment for tests, lint and notebooks (uv)
 └── requirements.txt        # Extra libraries for the Airflow image
 ```
@@ -307,6 +397,7 @@ data/
     │   ├── divvy_bike_status
     │   ├── divvy_station_information
     │   ├── divvy_station_status
+    │   ├── divvy_station_status_events      # stream (Declarative Pipeline)
     │   ├── divvy_system_pricing_plan
     │   ├── divvy_vehicle_types
     │   ├── ghibli_films
@@ -352,7 +443,10 @@ data/
         ├── divvy_bikes_status
         ├── divvy_station_information
         ├── divvy_station_status
+        ├── divvy_station_status_now         # stream (Declarative Pipeline)
+        ├── divvy_system_availability        # stream (Declarative Pipeline)
         ├── divvy_system_pricing_plan
+        ├── divvy_vehicle_availability
         ├── divvy_vehicle_types
         ├── olist_delivery_time_table
         └── olist_sellers_performance

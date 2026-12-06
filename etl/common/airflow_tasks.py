@@ -1,9 +1,9 @@
-import os
 from datetime import timedelta
 
 from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
 
 from common.paths import ETL_PATH
+from common.resources import settings
 
 # Every DAG uses these: the extract tasks call external APIs, and the writes tolerate a rerun
 DEFAULT_ARGS = {'retries': 2, 'retry_delay': timedelta(seconds=30)}
@@ -28,10 +28,12 @@ def spark_task(task_id: str, app: str, args: list[str], name: str, **kwargs) -> 
         name: Spark application name.
         **kwargs: any other SparkSubmitOperator/BaseOperator argument (retries, num_executors...).
 
-    Resources come from SPARK_EXECUTOR_CORES, SPARK_EXECUTOR_MEMORY and SPARK_DRIVER_MEMORY (.env).
+    Resources: SPARK_EXECUTOR_CORES, SPARK_EXECUTOR_MEMORY and SPARK_DRIVER_MEMORY from .env, or sized from the
+    machine when 'auto' (common/resources.py). Each task gets one executor, so up to 3 tasks run side by side.
     The Delta jars are already in the images, so no `packages` download is needed.
     """
-    cores = int(os.getenv('SPARK_EXECUTOR_CORES', '2'))
+    resources = settings()
+    cores = int(resources['SPARK_EXECUTOR_CORES'])
     return SparkSubmitOperator(
         task_id=task_id,
         application=f'{ETL_PATH}/{app}',
@@ -41,8 +43,8 @@ def spark_task(task_id: str, app: str, args: list[str], name: str, **kwargs) -> 
         deploy_mode='client',
         executor_cores=cores,
         total_executor_cores=cores,
-        executor_memory=os.getenv('SPARK_EXECUTOR_MEMORY', '2g'),
-        driver_memory=os.getenv('SPARK_DRIVER_MEMORY', '1g'),
+        executor_memory=resources['SPARK_EXECUTOR_MEMORY'],
+        driver_memory=resources['SPARK_DRIVER_MEMORY'],
         conf=DELTA_CONF,
         verbose=False,
         **kwargs,

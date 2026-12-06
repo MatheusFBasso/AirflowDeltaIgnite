@@ -22,9 +22,9 @@ x-airflow-env: &airflow-env
   PYTHONPATH: /opt/airflow/dags:/opt/airflow/etl:/opt/airflow/config
   KAGGLE_USERNAME: ${KAGGLE_USERNAME}
   KAGGLE_KEY: ${KAGGLE_KEY}
-  SPARK_EXECUTOR_CORES: ${SPARK_EXECUTOR_CORES:-2}
-  SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-2g}
-  SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-1g}
+  SPARK_EXECUTOR_CORES: ${SPARK_EXECUTOR_CORES:-auto}
+  SPARK_EXECUTOR_MEMORY: ${SPARK_EXECUTOR_MEMORY:-auto}
+  SPARK_DRIVER_MEMORY: ${SPARK_DRIVER_MEMORY:-auto}
 
 x-airflow-volumes: &airflow-volumes
   - ./dags:/opt/airflow/dags
@@ -63,8 +63,8 @@ services:
     environment:
       - SPARK_MASTER_HOST=spark-master
       - SPARK_MASTER_PORT=7077
-      - SPARK_WORKER_CORES=${SPARK_WORKER_CORES:-4}
-      - SPARK_WORKER_MEMORY=${SPARK_WORKER_MEMORY:-8g}
+      - SPARK_WORKER_CORES=${SPARK_WORKER_CORES:-auto}
+      - SPARK_WORKER_MEMORY=${SPARK_WORKER_MEMORY:-auto}
 #    deploy:
 #      replicas: 4
     networks:
@@ -185,6 +185,39 @@ services:
     networks:
       - spark-airflow-net
 
+  # Apache Superset (BI) at http://localhost:8088. Reads the gold Delta tables through DuckDB, without Spark.
+  # Each start imports every dashboard folder in superset/dashboards (changes made only in the UI are overwritten:
+  # export them from Superset into that folder to keep them).
+  superset:
+    build:
+      context: .
+      dockerfile: Dockerfile.superset
+    image: custom-superset:6.1.0
+    container_name: superset
+    entrypoint: /bin/bash
+    command:
+      - -c
+      - |
+        superset db upgrade &&
+        superset fab create-admin --username ${SUPERSET_ADMIN_USER:-admin} --password ${SUPERSET_ADMIN_PASSWORD:-admin} --firstname Superset --lastname Admin --email admin@example.com &&
+        superset init &&
+        for folder in /app/dashboards/*/; do
+          name=$$(basename $$folder)
+          python -c "import shutil, sys; shutil.make_archive('/tmp/' + sys.argv[1], 'zip', '/app/dashboards', sys.argv[1])" $$name &&
+          superset import-dashboards --path /tmp/$$name.zip --username ${SUPERSET_ADMIN_USER:-admin} || exit 1
+        done &&
+        exec /app/docker/entrypoints/run-server.sh
+    ports:
+      - '8088:8088'
+    environment:
+      SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY}
+    volumes:
+      - superset-home:/app/superset_home
+      - ./superset/dashboards:/app/dashboards:ro
+      - ./data:/opt/airflow/data:ro
+    networks:
+      - spark-airflow-net
+
   # Publishes the Divvy station_status feed to Kafka once a minute (etl/divvy_bikes/streaming/producer.py)
   divvy-producer:
     image: custom-airflow:${AIRFLOW_VERSION}
@@ -296,6 +329,7 @@ volumes:
   spark-logs:
   postgres-db-16:
   kafka-data:
+  superset-home:
 
 networks:
   spark-airflow-net:

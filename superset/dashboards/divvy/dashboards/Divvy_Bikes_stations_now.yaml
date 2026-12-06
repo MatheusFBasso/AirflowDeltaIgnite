@@ -1,0 +1,136 @@
+dashboard_title: 'Divvy Bikes: stations now'
+description: null
+css: null
+slug: divvy-stations
+certified_by: null
+certification_details: null
+published: true
+uuid: aa7815c9-3791-4c8e-b0de-a3def2a91d51
+position:
+  DASHBOARD_VERSION_KEY: v2
+  ROOT_ID:
+    type: ROOT
+    id: ROOT_ID
+    children:
+    - GRID_ID
+  GRID_ID:
+    type: GRID
+    id: GRID_ID
+    children:
+    - ROW-note
+    - ROW-map
+    - ROW-trend
+    parents:
+    - ROOT_ID
+  HEADER_ID:
+    id: HEADER_ID
+    type: HEADER
+    meta:
+      text: 'Divvy Bikes: stations now'
+  ROW-note:
+    type: ROW
+    id: ROW-note
+    children:
+    - MARKDOWN-note
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  MARKDOWN-note:
+    type: MARKDOWN
+    id: MARKDOWN-note
+    children: []
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    - ROW-note
+    meta:
+      width: 12
+      height: 12
+      code: '**Divvy Bikes, Chicago.** Station status from the Divvy GBFS feed, streamed through Kafka and a Spark Declarative
+        Pipeline into Delta tables (gold). The map shows the latest status of each station; the charts cover the last 24 hours
+        in Chicago time. The dashboard refreshes every 5 minutes.'
+  ROW-map:
+    type: ROW
+    id: ROW-map
+    children:
+    - CHART-map
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  ROW-trend:
+    type: ROW
+    id: ROW-trend
+    children:
+    - CHART-bikes
+    - CHART-stations
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-map:
+    type: CHART
+    id: CHART-map
+    children: []
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    - ROW-map
+    meta:
+      width: 12
+      height: 110
+      chartId: 1
+      uuid: 8ff931da-d4fd-431a-9079-80e2c48a7f50
+      sliceName: Stations now
+  CHART-bikes:
+    type: CHART
+    id: CHART-bikes
+    children: []
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    - ROW-trend
+    meta:
+      width: 6
+      height: 55
+      chartId: 2
+      uuid: c50f1a20-566b-4ca3-8c37-be88278cfb1d
+      sliceName: Bikes available, last 24 hours
+  CHART-stations:
+    type: CHART
+    id: CHART-stations
+    children: []
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    - ROW-trend
+    meta:
+      width: 6
+      height: 55
+      chartId: 3
+      uuid: d8d37919-40df-4a05-af87-464e32b5bd53
+      sliceName: Empty and full stations, last 24 hours
+metadata:
+  refresh_frequency: 300
+  timed_refresh_immune_slices: []
+  expanded_slices: {}
+  color_scheme: ''
+  label_colors:
+    No bikes: '#E04355'
+    1-2 bikes: '#FCC700'
+    3+ bikes: '#5AC189'
+    No free docks: '#1FA8C9'
+    Not renting: '#9E9E9E'
+    Classic bikes: '#1FA8C9'
+    E-bikes: '#5AC189'
+    Empty (no bikes): '#E04355'
+    Full (no free docks): '#FCC700'
+  cross_filters_enabled: false
+  native_filter_configuration: []
+  default_filters: '{}'
+theme_uuid: null
+version: 1.0.0

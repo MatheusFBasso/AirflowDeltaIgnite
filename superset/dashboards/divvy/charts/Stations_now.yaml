@@ -1,0 +1,44 @@
+slice_name: Stations now
+description: null
+certified_by: null
+certification_details: null
+viz_type: deck_scatter
+params:
+  datasource: 1__table
+  viz_type: deck_scatter
+  spatial:
+    latCol: lat
+    lonCol: lon
+    type: latlong
+  mapbox_style: https://tile.openstreetmap.org/{z}/{x}/{y}.png
+  autozoom: false
+  viewport:
+    latitude: 41.86
+    longitude: -87.67
+    zoom: 10.6
+    bearing: 0
+    pitch: 0
+  point_radius_fixed:
+    type: fix
+    value: 150
+  point_unit: square_m
+  multiplier: 1
+  min_radius: 3
+  max_radius: 14
+  dimension: availability
+  color_scheme: supersetColors
+  legend_position: tr
+  tooltip_contents:
+  - station
+  - bikes
+  - ebikes
+  - free_docks
+  - last_reported_chicago
+  row_limit: 5000
+  adhoc_filters: []
+  time_range: No filter
+query_context: null
+cache_timeout: null
+uuid: 8ff931da-d4fd-431a-9079-80e2c48a7f50
+version: 1.0.0
+dataset_uuid: 57cf772e-00d5-46b5-ba34-2764e6b5c922

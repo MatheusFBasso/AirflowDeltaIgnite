@@ -2,7 +2,7 @@ import json
 from datetime import datetime
 
 from divvy_bikes.streaming.producer import messages
-from divvy_bikes.streaming.station_status import latest_status, parse
+from divvy_bikes.streaming.station_status import latest_status, parse, system_availability
 
 FEED = {'last_updated': 1765000000, 'ttl': 60, 'data': {'stations': [
     {'station_id': 'a', 'num_bikes_available': 3, 'last_reported': 1764999990,
@@ -39,3 +39,18 @@ def test_latest_status_is_the_newest_message_of_each_station(spark):
     assert now['a'].num_bikes_available == 5 and now['b'].num_bikes_available == 0
     assert now['a'].last_updated_ts == datetime(2025, 12, 6, 5, 47, 40)
     assert now['b'].last_reported_ts == datetime(2025, 12, 6, 5, 45)
+
+
+def test_system_availability_totals_each_snapshot_once(spark):
+    out_of_service = {'station_id': 'c', 'num_bikes_available': 9, 'num_docks_available': 0, 'is_installed': 0,
+                      'last_reported': 1764999900}
+    feed = {**FEED, 'data': {'stations': [
+        {**FEED['data']['stations'][0], 'num_ebikes_available': 1, 'num_docks_available': 7, 'is_installed': 1},
+        {**FEED['data']['stations'][1], 'num_ebikes_available': 0, 'num_docks_available': 0, 'is_installed': 1},
+        out_of_service]}}
+    newer = {**NEWER, 'data': {'stations': [{**NEWER['data']['stations'][0], 'is_installed': 1}]}}
+    rows = system_availability(parse(kafka_records(spark, [feed, feed, newer]))).orderBy('last_updated').collect()
+    assert [(r.last_updated, r.stations, r.bikes_available) for r in rows] == [(1765000000, 2, 3), (1765000060, 1, 5)]
+    first = rows[0]
+    assert (first.ebikes_available, first.docks_available, first.empty_stations, first.full_stations) == (1, 7, 1, 1)
+    assert first.time_chicago == datetime(2025, 12, 5, 23, 46, 40)

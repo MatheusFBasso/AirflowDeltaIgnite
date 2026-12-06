@@ -26,6 +26,7 @@ COPY conf ${SPARK_HOME}/conf
 COPY conf/log4j2.properties ${SPARK_HOME}/conf/log4j2.properties
 COPY entrypoint.sh /entrypoint.sh
 COPY with-metastore.sh ${SPARK_HOME}/bin/with-metastore
+COPY etl/common/resources.py /opt/spark/resources.py
 
 RUN sed -i 's/\r$//' /entrypoint.sh ${SPARK_HOME}/bin/with-metastore && \
     chmod +x /entrypoint.sh ${SPARK_HOME}/bin/with-metastore

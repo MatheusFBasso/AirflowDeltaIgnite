@@ -1,7 +1,4 @@
 # Extra libraries for the Airflow image (Dockerfile.airflow).
 # Airflow, PySpark and Delta versions come from .env as build args.
-apache-airflow-providers-apache-spark==4.8.0
-requests==2.32.5
-pyarrow==22.0.0
-pandas==2.3.3
-polars==1.34.0
+# Since provider 6.0 the [pyspark] extra is needed for spark:// (standalone) connections.
+apache-airflow-providers-apache-spark[pyspark]==6.3.5

@@ -36,7 +36,7 @@ class Bronze(Now):
 
 
         self.log_message(show=self._SHOW_LOG,
-                         message=f'LOADING DATA | {raw_bronze + divvy_path}.json -> bronze.divvy_bikes',
+                         message=f'LOADING DATA | {raw_bronze + divvy_path}.json -> bronze.divvy_{divvy_path}',
                          start=True)
 
         (self.spark.read.format('json').load(raw_bronze + '/' + divvy_path + '/')
@@ -44,9 +44,8 @@ class Bronze(Now):
          .withColumn('last_updated_ts', col('last_updated').cast(TimestampType()))
          .select('type', 'data', 'last_updated', 'ttl', 'version', 'last_updated_ts')
          .write.format('delta')
-         .partitionBy('type')
          .mode('append').option("mergeSchema", "true")
-         .save(table_path('bronze', 'divvy_bikes')))
+         .save(table_path('bronze', f'divvy_{divvy_path}')))
 
         # self.log_message(show=self._SHOW_LOG,
         #                  message=f'LOADING DATA | {divvy_path}.json -> bronze.divvy_{divvy_path} | OK',

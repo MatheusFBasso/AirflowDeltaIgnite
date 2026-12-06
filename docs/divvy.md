@@ -15,11 +15,17 @@ Each feed runs `pre_clean >> extract >> bronze >> silver >> gold >> post_clean`.
 | Step | Code | Output | Write |
 |---|---|---|---|
 | Extract | `apis/divvy_bikes.py` | `data/raw_data/divvy_bikes/<feed>/extracted_at_<ts>.json` | one JSON file per run |
-| Bronze | `transformations/bronze.py` | `bronze.divvy_bikes` (partitioned by `type`) | append, schema can evolve |
+| Bronze | `transformations/bronze.py` | `bronze.divvy_<feed>`, one table per feed | append, schema can evolve |
 | Silver | `transformations/silver.py` | `silver.divvy_bikes_status`, `divvy_station_status`, `divvy_station_information`, `divvy_system_pricing_plan`, `divvy_vehicle_types` | insert only new `(id, last_updated)` |
 | Gold | `transformations/gold.py` | `gold.<same names>` | MERGE by id: one row per bike/station/plan |
 
 `pre_clean` moves files from the previous run to `bkp/` and `post_clean` deletes backups older than `n_days`.
+
+Each feed has its own bronze table, so no Delta table has two writers at the same time. Delta on a local disk only
+guarantees concurrent writes inside a single Spark driver, and each Airflow task is a separate `spark-submit`.
+It also keeps the schemas apart: `station_status` and `station_information` both have a `data.stations` list with
+different fields. The old shared table `bronze.divvy_bikes` was split with
+`etl/divvy_bikes/maintenance/split_bronze_by_feed.py`.
 
 ## Details
 

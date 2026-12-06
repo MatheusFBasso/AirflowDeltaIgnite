@@ -30,8 +30,7 @@ class Silver(Now):
 
         df: SparkDataFrame = (
             self.spark.read.format("delta")
-            .load(table_path('bronze', 'divvy_bikes'))
-            .filter(col('type') == 'bike_status')
+            .load(table_path('bronze', 'divvy_bike_status'))
             .orderBy('last_updated_ts', ascending=False)
         )
         df: SparkDataFrame = df.filter(col('last_updated_ts') == df.select(max('last_updated_ts')).collect()[0][0])
@@ -71,8 +70,7 @@ class Silver(Now):
 
         df = (
             self.spark.read.format("delta")
-            .load(table_path('bronze', 'divvy_bikes'))
-            .filter(col('type') == 'station_information')
+            .load(table_path('bronze', 'divvy_station_information'))
             .orderBy('last_updated_ts', ascending=False)
         )
         df = df.filter(col('last_updated_ts') == df.select(max('last_updated_ts')).collect()[0][0])
@@ -110,8 +108,7 @@ class Silver(Now):
 
         df = (
             self.spark.read.format("delta")
-            .load(table_path('bronze', 'divvy_bikes'))
-            .filter(col('type') == 'station_status')
+            .load(table_path('bronze', 'divvy_station_status'))
             .orderBy('last_updated_ts', ascending=False)
         )
         df = df.filter(col('last_updated_ts') == df.select(max('last_updated_ts')).collect()[0][0])
@@ -159,8 +156,7 @@ class Silver(Now):
 
         df = (
             self.spark.read.format("delta")
-            .load(table_path('bronze', 'divvy_bikes'))
-            .filter(col('type') == 'system_pricing_plan')
+            .load(table_path('bronze', 'divvy_system_pricing_plan'))
             .orderBy('last_updated_ts', ascending=False)
         )
         df = df.filter(col('last_updated_ts') == df.select(max('last_updated_ts')).collect()[0][0])
@@ -197,8 +193,7 @@ class Silver(Now):
 
         df = (
             self.spark.read.format("delta")
-            .load(table_path('bronze', 'divvy_bikes'))
-            .filter(col('type') == 'vehicle_types')
+            .load(table_path('bronze', 'divvy_vehicle_types'))
             .orderBy('last_updated_ts', ascending=False)
         )
         df = df.filter(col('last_updated_ts') == df.select(max('last_updated_ts')).collect()[0][0])

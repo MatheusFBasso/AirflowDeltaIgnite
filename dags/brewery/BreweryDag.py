@@ -1,9 +1,8 @@
 import pendulum
 from datetime import timedelta
-from airflow import DAG
-from airflow.utils.task_group import TaskGroup
-from airflow.operators.bash import BashOperator
-from airflow.operators.python import PythonOperator
+from airflow.sdk import DAG, TaskGroup
+from airflow.providers.standard.operators.bash import BashOperator
+from airflow.providers.standard.operators.python import PythonOperator
 from common.utils import get_bash_command
 from common.airflow_tasks import spark_task
 from brewery.apis.brewery_api import BreweryAPI

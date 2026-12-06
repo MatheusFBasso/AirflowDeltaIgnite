@@ -4,8 +4,9 @@ FROM apache/airflow:${AIRFLOW_VERSION}-python${PYTHON_VERSION}
 ARG AIRFLOW_VERSION
 
 USER root
-RUN apt-get update && apt-get install -y --no-install-recommends openjdk-17-jdk procps build-essential && \
-    ln -s /usr/lib/jvm/java-17-openjdk-$(dpkg --print-architecture) /usr/lib/jvm/java-17 && \
+# Java from the base image's Debian release (21 on Debian 13); default-java works on amd64 and arm64.
+# The hardened Airflow 3.4 image ships few tools: gzip unpacks Spark, findutils/gawk run the pre/post clean scripts
+RUN apt-get update && apt-get install -y --no-install-recommends default-jdk-headless procps build-essential gzip findutils gawk && \
     apt-get autoremove -yqq --purge && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
@@ -27,11 +28,13 @@ COPY requirements.txt /tmp/requirements.txt
 
 USER airflow
 
-ENV JAVA_HOME=/usr/lib/jvm/java-17
+ENV JAVA_HOME=/usr/lib/jvm/default-java
 ENV SPARK_HOME=/opt/spark
 ENV PATH=$PATH:${JAVA_HOME}/bin:${SPARK_HOME}/bin:${SPARK_HOME}/sbin
 
-RUN pip install --no-cache-dir "apache-airflow==${AIRFLOW_VERSION}" "pyspark==${SPARK_VERSION}" "delta-spark==${DELTA_VERSION}" \
+# pyspark-client (needed by the Spark provider) is pinned to the same version as pyspark: both install the pyspark package
+RUN pip install --no-cache-dir "apache-airflow==${AIRFLOW_VERSION}" \
+    "pyspark==${SPARK_VERSION}" "pyspark-client==${SPARK_VERSION}" "delta-spark==${DELTA_VERSION}" \
     -r /tmp/requirements.txt
 
 COPY conf/spark-defaults.conf ${SPARK_HOME}/conf/spark-defaults.conf

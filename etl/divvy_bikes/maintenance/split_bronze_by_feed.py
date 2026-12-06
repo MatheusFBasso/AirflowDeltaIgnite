@@ -13,7 +13,7 @@ from pyspark.sql.functions import col, from_json, to_json
 
 from common.DeltaSpark import DeltaSpark
 from common.paths import table_path
-from common.utils import Now
+from common.utils import log
 
 FEEDS = ['bike_status', 'station_status', 'station_information', 'system_pricing_plan', 'vehicle_types']
 
@@ -31,7 +31,6 @@ def feed_rows(spark: SparkSession, source: SparkDataFrame, feed: str) -> SparkDa
 
 
 if __name__ == '__main__':
-    log = Now()
     spark = DeltaSpark(app_name='Split bronze.divvy_bikes by feed').initialize()
     source_path = table_path('bronze', 'divvy_bikes')
     if not DeltaTable.isDeltaTable(spark, source_path):
@@ -41,14 +40,14 @@ if __name__ == '__main__':
     for feed in FEEDS:
         target = table_path('bronze', f'divvy_{feed}')
         if DeltaTable.isDeltaTable(spark, target):
-            log.log_message(f'{feed} | {target} already exists, skipped')
+            log(f'{feed} | {target} already exists, skipped')
             continue
         rows = feed_rows(spark, source, feed)
         total = rows.count()
         if total == 0:
-            log.log_message(f'{feed} | no rows in the old table, skipped')
+            log(f'{feed} | no rows in the old table, skipped')
             continue
         rows.write.format('delta').save(target)
-        log.log_message(f'{feed} | {total} rows -> {target}')
+        log(f'{feed} | {total} rows -> {target}')
 
     spark.stop()

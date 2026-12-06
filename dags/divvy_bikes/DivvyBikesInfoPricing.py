@@ -4,8 +4,8 @@ from airflow.sdk import DAG, TaskGroup
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from common.utils import get_bash_command
-from common.airflow_tasks import spark_task
-from divvy_bikes.apis.divvy_bikes import DivvyBikes
+from common.airflow_tasks import DEFAULT_ARGS, spark_task
+from divvy_bikes.apis.divvy_bikes import extract
 from divvy_bikes.utils.paths import raw_bronze as BRONZE_PATH_RAW_DATA
 
 EXTRACTIONS = ['station_information', 'system_pricing_plan', 'vehicle_types']
@@ -25,7 +25,8 @@ with DAG(
         'file_pattern': 'extracted_at_*',
         'n_days': '2',
     },
-    dagrun_timeout=timedelta(minutes=5.0),
+    default_args=DEFAULT_ARGS,
+    dagrun_timeout=timedelta(minutes=30),
 ) as dag:
     for extraction in EXTRACTIONS:
         with TaskGroup(group_id=extraction):
@@ -36,8 +37,8 @@ with DAG(
 
             extract_task = PythonOperator(
                 task_id=f'extract_{extraction}',
-                python_callable=lambda func: DivvyBikes().initialize(func=func),
-                op_kwargs={'func': extraction},
+                python_callable=extract,
+                op_kwargs={'feed': extraction},
                 max_active_tis_per_dag=1,
             )
 

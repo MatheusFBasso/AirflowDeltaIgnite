@@ -4,8 +4,8 @@ from airflow.sdk import DAG, TaskGroup
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from common.utils import get_bash_command
-from common.airflow_tasks import spark_task
-from olist.api.kaggle_olist import KaggleDatasetDownloader
+from common.airflow_tasks import DEFAULT_ARGS, spark_task
+from olist.api.kaggle_olist import download_dataset
 from olist.utils.paths import raw_bronze as BRONZE_PATH_RAW_DATA
 
 SILVER_TABLES = ['olist_customers_dataset', 'olist_geolocation_dataset', 'olist_order_items_dataset',
@@ -28,7 +28,8 @@ with DAG(
         'file_pattern': '*.csv',
         'n_days': '0',
     },
-    dagrun_timeout=timedelta(minutes=5.0),
+    default_args=DEFAULT_ARGS,
+    dagrun_timeout=timedelta(minutes=30),
 ) as dag:
     pre_clean = BashOperator(
         task_id='pre_clean_olist_raw_data',
@@ -43,8 +44,8 @@ with DAG(
     with TaskGroup(group_id='raw_to_bronze') as tgb:
         extract_task = PythonOperator(
             task_id='extract_olist_raw_data',
-            python_callable=lambda: KaggleDatasetDownloader().download_dataset(
-                owner_slug='olistbr', dataset_slug='brazilian-ecommerce', extract_dir=BRONZE_PATH_RAW_DATA),
+            python_callable=download_dataset,
+            op_kwargs={'extract_dir': BRONZE_PATH_RAW_DATA},
             max_active_tis_per_dag=1,
         )
 

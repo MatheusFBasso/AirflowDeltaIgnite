@@ -4,14 +4,14 @@ from airflow.sdk import DAG, TaskGroup
 from airflow.providers.standard.operators.bash import BashOperator
 from airflow.providers.standard.operators.python import PythonOperator
 from common.utils import get_bash_command
-from common.airflow_tasks import spark_task
-from brewery.apis.brewery_api import BreweryAPI
+from common.airflow_tasks import DEFAULT_ARGS, spark_task
+from brewery.apis.brewery_api import extract_data
 from brewery.utils.paths import raw_bronze as BRONZE_PATH_RAW_DATA
 
 
 with DAG(
     dag_id='BreweryDag',
-    schedule='*/20 * * * *',
+    schedule='0 8 * * *',
     max_active_tasks=2,
     start_date=pendulum.datetime(2024, 2, 10, tz='America/Sao_Paulo'),
     catchup=False,
@@ -23,7 +23,8 @@ with DAG(
         'file_pattern': 'PART_*.json',
         'n_days': '1',
     },
-    dagrun_timeout=timedelta(minutes=5.0),
+    default_args=DEFAULT_ARGS,
+    dagrun_timeout=timedelta(minutes=30),
 ) as dag:
     with TaskGroup(group_id='brewery'):
         pre_clean = BashOperator(
@@ -33,10 +34,8 @@ with DAG(
 
         extract_task = PythonOperator(
             task_id='extract_brewery',
-            python_callable=lambda: BreweryAPI().extract_data(),
+            python_callable=extract_data,
             max_active_tis_per_dag=1,
-            retries=2,
-            retry_delay=timedelta(minutes=1),
         )
 
         silver_task = spark_task('silver_brewery', 'brewery/transformations/silver_to_delta.py',

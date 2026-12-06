@@ -3,13 +3,18 @@ import logging
 import pytest
 from pyspark.sql.functions import explode
 
-from common.utils import Now, append_new, delta_upsert, raise_if_empty, safe_save_to_delta
+from common.utils import append_new, latest_rows, log, raise_if_empty, upsert, write_table
 
 
-def test_log_message_goes_to_the_logger(caplog):
+def test_log_goes_to_the_project_logger(caplog):
     with caplog.at_level(logging.INFO, logger='airflow_delta_ignite'):
-        Now().log_message('LOADING TABLE')
+        log('LOADING TABLE')
     assert 'LOADING TABLE' in caplog.text
+
+
+def test_latest_rows_keeps_every_row_of_the_highest_value(spark):
+    df = spark.createDataFrame([('a', 1), ('b', 2), ('c', 2)], ['id', 'snapshot'])
+    assert sorted(r.id for r in latest_rows(df, 'snapshot').collect()) == ['b', 'c']
 
 
 def test_raise_if_empty_sees_rows_when_a_nested_field_is_missing_in_the_file(spark, tmp_path):
@@ -42,29 +47,29 @@ def test_append_new_does_not_duplicate_on_rerun(spark, tmp_path):
 
 
 @pytest.mark.delta
-def test_delta_upsert_accepts_duplicated_keys_in_the_source(spark, tmp_path):
+def test_upsert_creates_the_table_and_accepts_duplicated_keys_in_the_source(spark, tmp_path):
     path = str(tmp_path / 'films')
-    spark.createDataFrame([('f1', 'old')], ['id', 'title']).write.format('delta').save(path)
+    upsert(spark, spark.createDataFrame([('f1', 'old')], ['id', 'title']), path, keys=['id'])
 
     source = spark.createDataFrame([('f1', 'new'), ('f1', 'new'), ('f2', 'other')], ['id', 'title'])
-    delta_upsert(spark_session=spark, match_keys='id', df=source, delta_path=path)
+    upsert(spark, source, path, keys=['id'])
 
     rows = {r.id: r.title for r in spark.read.format('delta').load(path).collect()}
     assert rows == {'f1': 'new', 'f2': 'other'}
 
 
 @pytest.mark.delta
-def test_safe_save_replace_where_keeps_the_other_partitions(spark, tmp_path):
+def test_write_table_replace_where_keeps_the_other_partitions(spark, tmp_path):
+    path = str(tmp_path / 'orders')
+
     def save(day, rows):
-        df = spark.createDataFrame([(day, r) for r in rows], ['dat_ref_carga', 'value'])
-        safe_save_to_delta(df=df, delta_layer='bronze', table_name='orders', mode='overwrite',
-                           partition_by='dat_ref_carga', spark_path=str(tmp_path), log=False,
-                           replace_where=f"dat_ref_carga = '{day}'")
+        df = spark.createDataFrame([(day, r) for r in rows], ['load_date', 'value'])
+        write_table(df, path, partition_by='load_date', replace_where=f"load_date = '{day}'")
 
     save('2026-01-01', [1, 2])
     save('2026-01-02', [3])
     save('2026-01-02', [3])  # rerun of the same day
 
-    df = spark.read.format('delta').load(str(tmp_path / 'data/warehouse/bronze.db/orders'))
-    assert {(r.dat_ref_carga, r.value) for r in df.collect()} == {('2026-01-01', 1), ('2026-01-01', 2), ('2026-01-02', 3)}
+    df = spark.read.format('delta').load(path)
+    assert {(r.load_date, r.value) for r in df.collect()} == {('2026-01-01', 1), ('2026-01-01', 2), ('2026-01-02', 3)}
     assert df.count() == 3

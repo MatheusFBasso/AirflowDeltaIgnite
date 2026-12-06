@@ -1,194 +1,67 @@
-from brewery.utils.paths import raw_bronze as bronze_path_raw_data
-from common.paths import table_path
-from pyspark.sql import SparkSession
-from pyspark.sql import DataFrame as SparkDataFrame
-from pyspark.sql.functions import lit, col, when, concat, trim, lower, initcap, regexp_replace
-from pyspark.sql.types import StringType, StructType, StructField, DateType, DoubleType
-from datetime import datetime
+"""
+Brewery silver: brewery_daily keeps one snapshot per day (a rerun replaces the day) and brewery is the current table,
+where a MERGE rewrites only the rows that changed.
+"""
 from delta.tables import DeltaTable
-from brewery.utils.logo import spark_logo, brewery_logo
-from common.utils import Now, delta_logos
-from common.DeltaSpark import DeltaSpark
+from pyspark.sql import Column
+from pyspark.sql import DataFrame as SparkDataFrame
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import abs, coalesce, col, concat, initcap, lit, lower, regexp_replace, trim, when
+from pyspark.sql.types import StringType, StructField, StructType
+
+from brewery.utils.paths import raw_bronze
+from common.paths import table_path
+from common.utils import raise_if_empty, today, write_table
+
+RAW_SCHEMA = StructType([StructField(name, StringType(), name != 'id') for name in [
+    'id', 'name', 'brewery_type', 'address_1', 'address_2', 'address_3', 'city', 'state_province', 'postal_code',
+    'country', 'longitude', 'latitude', 'phone', 'website_url', 'state', 'street']])
 
 
-class Silver(Now):
+def tidy(name: str) -> Column:
+    """Capitalized words with single spaces."""
+    return regexp_replace(trim(initcap(col(name))), ' +', ' ')
 
-    _SHOW_LOG = True
-    _START_TIME = datetime.now()
-    _SCHEMA_RAW_DATA = StructType([
-        StructField('id',             StringType(), False),
-        StructField('name',           StringType(), True),
-        StructField('brewery_type',   StringType(), True),
-        StructField('address_1',      StringType(), True),
-        StructField('address_2',      StringType(), True),
-        StructField('address_3',      StringType(), True),
-        StructField('city',           StringType(), True),
-        StructField('state_province', StringType(), True),
-        StructField('postal_code',    StringType(), True),
-        StructField('country',        StringType(), True),
-        StructField('longitude',      StringType(), True),
-        StructField('latitude',       StringType(), True),
-        StructField('phone',          StringType(), True),
-        StructField('website_url',    StringType(), True),
-        StructField('state',          StringType(), True),
-        StructField('street',         StringType(), True),
-        StructField('date_ref_carga',   DateType(), False),
-    ])
 
-    def __init__(self, spark: SparkSession=None):
-        # --------------------------------------------------------------------------------------------------------------
-        delta_logos('silver')
-        brewery_logo()
-        spark_logo()
-        # --------------------------------------------------------------------------------------------------------------
+def coordinate(name: str, limit: int) -> Column:
+    """Decimal comma becomes a point; a value out of range becomes 0.0."""
+    value = regexp_replace(name, ',', '.').cast('double')
+    return when(abs(value) > limit, 0.0).otherwise(value)
 
-        if not spark:
-            self.spark: SparkSession = DeltaSpark().initialize()
-        else:
-            self.spark: SparkSession = spark
 
-    def transform(self, df: SparkDataFrame) -> SparkDataFrame:
-        """Validates the primary key and standardizes the raw brewery columns."""
-        self.log_message(show=self._SHOW_LOG, message='VALIDANTING PK', start=True)
-        # --------------------------------------------------------------------------------------------------------------
+def transform(df: SparkDataFrame) -> SparkDataFrame:
+    """Fails on a duplicated id, joins the address lines and cleans the text and coordinate columns."""
+    if df.groupBy('id').count().filter(col('count') > 1).count():
+        raise ValueError('ID IS DUPLICATED')
+    address = concat(when(col('address_1').isNull(), '').otherwise(concat(col('address_1'), lit(' | '))),
+                     coalesce(col('address_2'), lit('')),
+                     when(col('address_3').isNull(), '').otherwise(concat(lit(' | '), col('address_3'))))
+    return (df.withColumn('address', address)
+              .withColumns({'brewery_type': lower(trim(col('brewery_type'))),
+                            **{name: tidy(name) for name in ['name', 'city', 'country', 'state', 'street']},
+                            'latitude': coordinate('latitude', 90), 'longitude': coordinate('longitude', 180)})
+              # state_province repeats state
+              .drop('address_1', 'address_2', 'address_3', 'state_province'))
 
-        if not df.groupBy('id').count().filter(col('count') > 1).isEmpty():
-            raise ValueError('ID IS DUPLICATED')
 
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='VALIDANTING PK | OK', end=True)
-        self.log_message(show=self._SHOW_LOG, message='STARTING DATA TREATMENT', start=True)
-        # --------------------------------------------------------------------------------------------------------------
+def run(spark: SparkSession) -> None:
+    df = transform(spark.read.schema(RAW_SCHEMA).json(raw_bronze, multiLine=True))
+    raise_if_empty(df, f'No breweries in {raw_bronze}')
+    day = today()
+    df = df.withColumn('load_date', lit(day).cast('date'))
 
-        df = df.withColumn(
-            'address',
-            concat(
-                when(col('address_1').isNull(), '').otherwise(concat(col('address_1'), lit(' | '))),
-                when(col('address_2').isNull(), '').otherwise(col('address_2')),
-                when(col('address_3').isNull(), '').otherwise(concat(lit(' | '), col('address_3'))),
-            )
-        ).drop('address_1', 'address_2', 'address_3')
+    write_table(df, table_path('silver', 'brewery_daily'), partition_by='load_date',
+                replace_where=f"load_date = '{day}'")
 
-        # --------------------------------------------------------------------------------------------------------------
-        df = df.withColumn('brewery_type', lower(trim(col('brewery_type'))))\
-               .withColumn('city',
-                           regexp_replace(
-                               regexp_replace(
-                                   regexp_replace(
-                                       trim(initcap(col('city'))), ' ', '<>'),
-                                   '><', ''),
-                               '<>', ' '))\
-               .withColumn('country',
-                           regexp_replace(
-                               regexp_replace(
-                                   regexp_replace(
-                                       trim(initcap(col('country'))), ' ', '<>'),
-                                   '><', ''),
-                               '<>', ' '))\
-               .withColumn('name',
-                           regexp_replace(
-                               regexp_replace(
-                                   regexp_replace(
-                                       trim(initcap(col('name'))), ' ', '<>'),
-                                   '><', ''),
-                               '<>', ' '))\
-               .withColumn('state',
-                           regexp_replace(
-                               regexp_replace(
-                                   regexp_replace(
-                                       trim(
-                                           initcap(col('state'))), ' ', '<>'),
-                                   '><', ''),
-                               '<>', ' '))\
-               .withColumn('state_province',
-                           regexp_replace(
-                               regexp_replace(
-                                   regexp_replace(
-                                       trim(initcap(col('state_province'))), ' ', '<>'),
-                                   '><', ''),
-                               '<>', ' '))\
-               .withColumn('street',
-                           regexp_replace(
-                               regexp_replace(
-                                   regexp_replace(
-                                       trim(initcap(col('street'))), ' ', '<>'),
-                                   '><', ''),
-                               '<>', ' '))\
-               .withColumn('latitude',
-                           regexp_replace('latitude', ',', '.').cast(DoubleType())) \
-               .withColumn('longitude',
-                           regexp_replace('longitude', ',', '.').cast(DoubleType())) \
-               .withColumn('latitude',
-                           when((col('latitude') > 90) | (col('latitude') < -90), 0.0
-                                ).otherwise(col('latitude'))) \
-               .withColumn('longitude',
-                           when((col('longitude') > 180) | (col('longitude') < -180), 0.0
-                                ).otherwise(col('longitude'))) \
-               .withColumn('latitude', col('latitude').cast(DoubleType())) \
-               .withColumn('longitude', col('longitude').cast(DoubleType()))
-        # --------------------------------------------------------------------------------------------------------------
-
-        # THOUGH AN INITIAL ANALYSIS THE COLUMN "state_province" IS THE SAME AS THE COLUMN "state", SO WE CAN DROP IT
-        df = df.drop('state_province')
-
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='DATA TREATMENT | OK', end=True)
-        return df
-
-    def execute(self):
-
-        self.log_message(show=self._SHOW_LOG,
-                         message='STARTING', start=True, end=True, sep='=')
-
-        self.log_message(show=self._SHOW_LOG, message='READING RAW FILES', start=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        df = self.spark.read.schema(self._SCHEMA_RAW_DATA).json(bronze_path_raw_data, multiLine=True)
-
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='READING RAW FILES | OK', end=True)
-        df = self.transform(df)
-
-        # --------------------------------------------------------------------------------------------------------------
-        lit_date = datetime.strptime(Now().now(), "%Y-%m-%d %H:%M:%S").strftime('%Y-%m-%d')
-        df = df.withColumn("date_ref_carga", lit(lit_date).cast(DateType()))
-        # --------------------------------------------------------------------------------------------------------------
-
-        if df.count() > 0:
-            self.log_message(show=self._SHOW_LOG, message='SAVING DAILY TABLE', start=True)
-            # replace only today's partition, so several runs on the same day don't duplicate rows
-            writer = df.write.format('delta').partitionBy('date_ref_carga')
-            if DeltaTable.isDeltaTable(self.spark, table_path('silver', 'brewery_daily')):
-                writer = writer.mode('overwrite').option('replaceWhere', f"date_ref_carga = '{lit_date}'")
-            else:
-                writer = writer.mode('append')
-            writer.save(table_path('silver', 'brewery_daily'))
-            self.log_message(show=self._SHOW_LOG, message='SAVING DAILY TABLE | OK', end=True)
-        # --------------------------------------------------------------------------------------------------------------
-            if not DeltaTable.isDeltaTable(self.spark, table_path('silver', 'brewery')):
-                self.log_message(show=self._SHOW_LOG, message='SAVING BREWERY TABLE | FIRST EXECUTION', start=True)
-                df.write \
-                    .format('delta') \
-                    .mode('append') \
-                    .option("overwriteSchema", "True") \
-                    .partitionBy('date_ref_carga') \
-                    .save(table_path('silver', 'brewery'))
-                self.log_message(show=self._SHOW_LOG, message='SAVING BREWERY TABLE | FIRST EXECUTION | OK',
-                                 end=True)
-
-            else:
-
-                self.log_message(show=self._SHOW_LOG, message='UPSERT BREWERY TABLE', start=True)
-                # only rows that changed are rewritten; unchanged rows keep their date_ref_carga
-                cols = [c for c in df.columns if c != 'id']
-                changed = ' OR '.join(f'NOT (as_is.{c} <=> as_now.{c})' for c in cols if c != 'date_ref_carga')
-                (DeltaTable.forPath(sparkSession=self.spark, path=table_path('silver', 'brewery'))
-                    .alias('as_is')
-                    .merge(df.alias('as_now'), 'as_is.id = as_now.id')
-                    .whenMatchedUpdate(condition=changed, set={c: f'as_now.{c}' for c in cols})
-                    .whenNotMatchedInsert(values={c: f'as_now.{c}' for c in df.columns})
-                    .execute())
-
-                self.log_message(show=self._SHOW_LOG, message='UPSERT BREWERY TABLE | OK', end=True)
-
-        self.spark.stop()
+    current = table_path('silver', 'brewery')
+    if not DeltaTable.isDeltaTable(spark, current):
+        write_table(df, current, partition_by='load_date')
+        return
+    # only rows that changed are rewritten; unchanged rows keep their load_date
+    columns = [c for c in df.columns if c != 'id']
+    changed = ' OR '.join(f'NOT (as_is.{c} <=> as_now.{c})' for c in columns if c != 'load_date')
+    (DeltaTable.forPath(spark, current).alias('as_is')
+        .merge(df.alias('as_now'), 'as_is.id = as_now.id')
+        .whenMatchedUpdate(condition=changed, set={c: f'as_now.{c}' for c in columns})
+        .whenNotMatchedInsertAll()
+        .execute())

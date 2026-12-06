@@ -1,10 +1,8 @@
 import pytest
-from pyspark.sql.types import StructType
 
-from brewery.transformations.silver import Silver
+from brewery.transformations.silver import RAW_SCHEMA as SCHEMA
+from brewery.transformations.silver import transform
 
-# raw schema of the API files, without the load date added later
-SCHEMA = StructType([f for f in Silver._SCHEMA_RAW_DATA.fields if f.name != 'date_ref_carga'])
 COLUMNS = SCHEMA.fieldNames()
 
 
@@ -21,7 +19,7 @@ def test_transform_keeps_longitude_and_cleans_text(spark):
         brewery(id='2', latitude='95', longitude='-190'),
     ], SCHEMA)
 
-    rows = {r.id: r for r in Silver(spark=spark).transform(df).collect()}
+    rows = {r.id: r for r in transform(df).collect()}
 
     assert rows['1'].latitude == 32.7157
     assert rows['1'].longitude == -117.1611
@@ -30,10 +28,10 @@ def test_transform_keeps_longitude_and_cleans_text(spark):
     assert rows['1'].brewery_type == 'micro'
     assert rows['1'].address == 'Main St | '
     assert (rows['2'].latitude, rows['2'].longitude) == (0.0, 0.0)
-    assert 'state_province' not in Silver(spark=spark).transform(df).columns
+    assert 'state_province' not in transform(df).columns
 
 
 def test_transform_rejects_duplicated_id(spark):
     df = spark.createDataFrame([brewery(id='1'), brewery(id='1')], SCHEMA)
     with pytest.raises(ValueError, match='ID IS DUPLICATED'):
-        Silver(spark=spark).transform(df)
+        transform(df)

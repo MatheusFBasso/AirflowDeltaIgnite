@@ -11,7 +11,7 @@ x-airflow-env: &airflow-env
   AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
   AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
   AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
-  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:airflow@postgres/airflow
+  AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:${POSTGRES_PASSWORD:-airflow}@postgres/airflow
   AIRFLOW__API__SECRET_KEY: ${AIRFLOW_SECRET_KEY}
   AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
   AIRFLOW_CONN_SPARK_CONN: spark://spark-master:7077?deploy-mode=client
@@ -45,7 +45,6 @@ services:
     entrypoint: ['./entrypoint.sh', 'master']
     ports:
       - '8080:8080'
-      - '7077:7077'
     volumes: *spark-volumes
     environment:
       - SPARK_MASTER_HOST=spark-master
@@ -81,7 +80,8 @@ services:
     volumes:
       - spark-logs:/opt/spark/spark-events
     environment:
-      - SPARK_HISTORY_OPTS=-Dspark.history.fs.logDirectory=/opt/spark/spark-events
+      # event logs older than 7 days are deleted
+      - SPARK_HISTORY_OPTS=-Dspark.history.fs.logDirectory=/opt/spark/spark-events -Dspark.history.fs.cleaner.enabled=true -Dspark.history.fs.cleaner.maxAge=7d
     networks:
       - spark-airflow-net
 
@@ -111,12 +111,10 @@ services:
     container_name: postgres
     environment:
       POSTGRES_USER: airflow
-      POSTGRES_PASSWORD: airflow
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-airflow}
       POSTGRES_DB: airflow
     volumes:
       - postgres-db-16:/var/lib/postgresql/data
-    ports:
-      - '5432:5432'
     healthcheck:
       test: ['CMD', 'pg_isready', '-U', 'airflow']
       interval: 5s
@@ -140,7 +138,7 @@ services:
       - -c
       - |
         airflow db migrate &&
-        airflow users create --username airflow --password airflow --firstname Airflow --lastname Admin --role Admin --email admin@example.com
+        airflow users create --username ${AIRFLOW_ADMIN_USER:-airflow} --password ${AIRFLOW_ADMIN_PASSWORD:-airflow} --firstname Airflow --lastname Admin --role Admin --email admin@example.com
     depends_on:
       postgres:
         condition: service_healthy

@@ -1,5 +1,8 @@
 #!/bin/bash
 
+# Event logs of every Spark app go to this volume, also from the Airflow containers (user airflow)
+mkdir -p /opt/spark/spark-events && chmod 1777 /opt/spark/spark-events
+
 case "$1" in
   master)
     ${SPARK_HOME}/sbin/start-master.sh

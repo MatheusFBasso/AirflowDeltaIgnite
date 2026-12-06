@@ -1,13 +1,19 @@
 import os
+from datetime import timedelta
 
 from airflow.providers.apache.spark.operators.spark_submit import SparkSubmitOperator
 
 from common.paths import ETL_PATH
 
+# Every DAG uses these: the extract tasks call external APIs, and the writes tolerate a rerun
+DEFAULT_ARGS = {'retries': 2, 'retry_delay': timedelta(seconds=30)}
+
 DELTA_CONF = {
     "spark.sql.extensions": "io.delta.sql.DeltaSparkSessionExtension",
     "spark.sql.catalog.spark_catalog": "org.apache.spark.sql.delta.catalog.DeltaCatalog",
     "spark.sql.debug.maxToStringFields": "1000",
+    # Compacts small files right after a write, inside the writing job, so no table gets a second writer
+    "spark.databricks.delta.autoCompact.enabled": "true",
 }
 
 

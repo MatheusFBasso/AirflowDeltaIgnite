@@ -1,0 +1,15 @@
+#!/bin/bash
+# Runs a Spark command with the Hive metastore kept in the Postgres database "metastore". metastore-init creates its
+# tables with Hive's schema script; schema verification makes Spark refuse a missing or different schema instead of
+# creating tables on first use, which deadlocked on Postgres.
+# Starts the Spark Connect server (entrypoint.sh connect): the Declarative Pipelines need a catalog that outlives the
+# run, since with the default in-memory catalog the second run fails because the table folders already exist.
+# Tables go to /opt/airflow/data/warehouse/<database>.db/<table>.
+exec "$@" \
+  --conf spark.sql.catalogImplementation=hive \
+  --conf spark.sql.warehouse.dir=/opt/airflow/data/warehouse \
+  --conf spark.hadoop.javax.jdo.option.ConnectionURL=jdbc:postgresql://postgres/metastore \
+  --conf spark.hadoop.javax.jdo.option.ConnectionDriverName=org.postgresql.Driver \
+  --conf spark.hadoop.javax.jdo.option.ConnectionUserName=airflow \
+  --conf "spark.hadoop.javax.jdo.option.ConnectionPassword=${POSTGRES_PASSWORD:-airflow}" \
+  --conf spark.hadoop.hive.metastore.schema.verification=true

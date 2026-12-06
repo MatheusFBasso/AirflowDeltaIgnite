@@ -12,6 +12,7 @@ x-airflow-env: &airflow-env
   AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
   AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
   AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:${POSTGRES_PASSWORD:-airflow}@postgres/airflow
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-airflow}  # metastore-init creates the Hive metastore database
   AIRFLOW__API__SECRET_KEY: ${AIRFLOW_SECRET_KEY}
   AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
   AIRFLOW_CONN_SPARK_CONN: spark://spark-master:7077?deploy-mode=client
@@ -85,6 +86,25 @@ services:
     networks:
       - spark-airflow-net
 
+  # Spark Connect server: a long-running Spark app on the cluster that clients reach at sc://spark-connect:15002.
+  # The Declarative Pipelines run through it (no JVM start per run); its catalog is the Hive metastore in Postgres.
+  spark-connect:
+    image: custom-spark-delta:${SPARK_VERSION}
+    container_name: spark-connect
+    entrypoint: ['./entrypoint.sh', 'connect']
+    depends_on:
+      - spark-master
+    volumes: *spark-volumes
+    environment:
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-airflow}
+    healthcheck:
+      test: ['CMD', 'bash', '-c', 'echo > /dev/tcp/localhost/15002']
+      interval: 10s
+      retries: 12
+      start_period: 20s
+    networks:
+      - spark-airflow-net
+
   jupyter:
     image: custom-spark-delta:${SPARK_VERSION}
     container_name: jupyter
@@ -122,6 +142,65 @@ services:
     networks:
       - spark-airflow-net
 
+  # Single Kafka broker in KRaft mode (no ZooKeeper). Buffers the Divvy station_status messages between the producer
+  # and the Declarative Pipeline; the topic is created by the first message (3 partitions, kept 7 days).
+  kafka:
+    image: apache/kafka:4.4.0
+    container_name: kafka
+    environment:
+      KAFKA_NODE_ID: 1
+      KAFKA_PROCESS_ROLES: broker,controller
+      KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
+      KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://kafka:9092
+      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
+      KAFKA_CONTROLLER_QUORUM_VOTERS: 1@kafka:9093
+      KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
+      KAFKA_TRANSACTION_STATE_LOG_MIN_ISR: 1
+      KAFKA_NUM_PARTITIONS: 3
+      KAFKA_LOG_DIRS: /var/lib/kafka/data
+    volumes:
+      - kafka-data:/var/lib/kafka/data
+    healthcheck:
+      test: ['CMD', '/opt/kafka/bin/kafka-broker-api-versions.sh', '--bootstrap-server', 'localhost:9092']
+      interval: 10s
+      timeout: 10s
+      retries: 10
+    networks:
+      - spark-airflow-net
+
+  # Web UI for Kafka (Kafbat UI): brokers, topics, partitions and messages at http://localhost:8082
+  kafka-ui:
+    image: kafbat/kafka-ui:v1.5.1
+    container_name: kafka-ui
+    ports:
+      - '8082:8080'
+    environment:
+      KAFKA_CLUSTERS_0_NAME: local
+      KAFKA_CLUSTERS_0_BOOTSTRAPSERVERS: kafka:9092
+    depends_on:
+      kafka:
+        condition: service_healthy
+    networks:
+      - spark-airflow-net
+
+  # Publishes the Divvy station_status feed to Kafka once a minute (etl/divvy_bikes/streaming/producer.py)
+  divvy-producer:
+    image: custom-airflow:${AIRFLOW_VERSION}
+    container_name: divvy-producer
+    entrypoint: ['python', '-m', 'divvy_bikes.streaming.producer']
+    restart: unless-stopped
+    depends_on:
+      kafka:
+        condition: service_healthy
+    volumes:
+      - ./etl:/opt/airflow/etl
+    environment:
+      PYTHONPATH: /opt/airflow/etl
+    networks:
+      - spark-airflow-net
+
   airflow-init:
     build:
       context: .
@@ -142,6 +221,23 @@ services:
     depends_on:
       postgres:
         condition: service_healthy
+    environment: *airflow-env
+    networks:
+      - spark-airflow-net
+
+  # One-off, like airflow-init: creates the Hive metastore (Postgres database "metastore") and its
+  # bronze/silver/gold databases, which the Declarative Pipelines need before their first run (etl/common/metastore.py)
+  metastore-init:
+    image: custom-airflow:${AIRFLOW_VERSION}
+    container_name: metastore-init
+    entrypoint: ['python', '-m', 'common.metastore']
+    depends_on:
+      postgres:
+        condition: service_healthy
+      spark-connect:
+        condition: service_healthy
+    volumes:
+      - ./etl:/opt/airflow/etl
     environment: *airflow-env
     networks:
       - spark-airflow-net
@@ -199,6 +295,7 @@ services:
 volumes:
   spark-logs:
   postgres-db-16:
+  kafka-data:
 
 networks:
   spark-airflow-net:

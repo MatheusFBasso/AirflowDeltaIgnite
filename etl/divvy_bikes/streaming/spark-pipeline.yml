@@ -1,0 +1,11 @@
+# Spark Declarative Pipeline of the Divvy station_status stream (Kafka -> Delta).
+# Runs on the Spark Connect server; from an Airflow container:
+#   SPARK_REMOTE=sc://spark-connect:15002 python -m pyspark.pipelines.cli run --spec <this file>
+# storage keeps the streaming checkpoints (the Kafka offsets already read)
+name: divvy_station_status
+storage: file:///opt/airflow/data/pipelines/divvy_station_status
+configuration:
+  spark.sql.sources.default: delta
+libraries:
+  - glob:
+      include: transformations/**

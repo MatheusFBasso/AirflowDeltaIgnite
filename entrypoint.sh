@@ -16,6 +16,16 @@ case "$1" in
     ${SPARK_HOME}/sbin/start-history-server.sh
     tail -f /dev/null
     ;;
+  connect)
+    # Spark Connect server on the cluster (sc://spark-connect:15002); the Declarative Pipelines run as its clients.
+    # One executor of 1 core at most, released after a minute idle so the batch jobs get the cores back.
+    # In the foreground (SPARK_NO_DAEMONIZE), so `docker compose logs spark-connect` shows the server log.
+    SPARK_NO_DAEMONIZE=1 with-metastore ${SPARK_HOME}/sbin/start-connect-server.sh \
+      --conf spark.executor.cores=1 --conf spark.executor.memory=1g \
+      --conf spark.dynamicAllocation.enabled=true --conf spark.dynamicAllocation.maxExecutors=1 \
+      --conf spark.dynamicAllocation.shuffleTracking.enabled=true \
+      --conf spark.dynamicAllocation.shuffleTracking.timeout=120s
+    ;;
   *)
     exec "$@"
     ;;

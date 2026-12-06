@@ -26,14 +26,6 @@ FEEDS = {
         timestamps=['last_updated'],
         columns={'station_id': 'string', 'name': 'string', 'short_name': 'string', 'lat': 'double', 'lon': 'double',
                  'rental_uris': 'string'}),
-    'silver_station_status': dict(
-        feed='station_status', array='stations', table='divvy_station_status', key='station_id',
-        timestamps=['last_updated', 'last_reported'],
-        columns={'num_bikes_disabled': 'long', 'num_docks_disabled': 'long', 'is_returning': 'long',
-                 'is_renting': 'long', 'vehicle_types_available': 'string', 'num_ebikes_available': 'long',
-                 'is_installed': 'long', 'last_reported': 'long', 'num_scooters_unavailable': 'long',
-                 'num_docks_available': 'long', 'num_bikes_available': 'long', 'station_id': 'string',
-                 'num_scooters_available': 'long'}),
     'silver_system_pricing_plan': dict(
         feed='system_pricing_plan', array='plans', table='divvy_system_pricing_plan', key='plan_id', timestamps=[],
         columns={'currency': 'string', 'description': 'string', 'name': 'string', 'price': 'double',

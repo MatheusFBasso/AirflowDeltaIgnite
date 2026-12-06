@@ -5,7 +5,7 @@ The selection is a comma-separated list of layers (all their tables) or layer.ta
 
     docker compose exec airflow-scheduler spark-submit /opt/airflow/etl/exports/to_csv.py gold
     docker compose exec airflow-scheduler spark-submit /opt/airflow/etl/exports/to_csv.py \
-        gold.divvy_station_status,silver.olist_orders_dataset --sep ";"
+        gold.divvy_station_status_now,silver.olist_orders_dataset --sep ";"
 
 The driver writes each file itself (UTF-8 with BOM, so Excel shows accents), which keeps one file per table without
 renaming Spark part files. That fits tables of a few million rows; for bigger ones df.write.csv (a folder of part

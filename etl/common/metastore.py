@@ -12,7 +12,8 @@ from pathlib import Path
 import psycopg
 from pyspark.sql import SparkSession
 
-SPARK_CONNECT = os.getenv('SPARK_CONNECT', 'sc://spark-connect:15002')
+from common.paths import SPARK_CONNECT
+
 SCHEMA_FOLDER = Path(__file__).parent / 'hive_schema'
 
 

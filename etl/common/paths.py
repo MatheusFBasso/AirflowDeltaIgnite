@@ -5,6 +5,8 @@ BASE_PATH = os.getenv('PROJECT_PATH', '/opt/airflow')
 ETL_PATH = f'{BASE_PATH}/etl'
 RAW_PATH = f'{BASE_PATH}/data/raw_data'
 WAREHOUSE_PATH = f'{BASE_PATH}/data/warehouse'
+# Spark Connect server (docker-compose service spark-connect), where the Declarative Pipelines run
+SPARK_CONNECT = os.getenv('SPARK_CONNECT', 'sc://spark-connect:15002')
 
 
 def table_path(layer: str, table: str) -> str:

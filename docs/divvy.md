@@ -1,7 +1,8 @@
 # Divvy Bikes Pipeline
 
 Ingests the [Divvy](https://divvybikes.com/system-data) bike share feeds of Chicago (GBFS 2.3) and keeps a history of
-snapshots in silver and the current state of each bike, station and plan in gold.
+snapshots in silver, the current state of each bike, station and plan in gold, and the hourly vehicles available near
+each station.
 
 - **DAGs**: `dags/divvy_bikes/DivvyBikesDagStatus.py` (every 20 min: `bike_status`, `station_status`) and
   `dags/divvy_bikes/DivvyBikesInfoPricing.py` (daily 09:00: `station_information`, `system_pricing_plan`, `vehicle_types`).
@@ -16,8 +17,9 @@ Each feed runs `pre_clean >> extract >> bronze >> silver >> gold >> post_clean`.
 |---|---|---|---|
 | Extract | `apis/divvy_bikes.py` | `data/raw_data/divvy_bikes/<feed>/extracted_at_<ts>.json` | one JSON file per run |
 | Bronze | `transformations/bronze.py` | `bronze.divvy_<feed>`, one table per feed | append, schema can evolve |
-| Silver | `transformations/silver.py` | `silver.divvy_bikes_status`, `divvy_station_status`, `divvy_station_information`, `divvy_system_pricing_plan`, `divvy_vehicle_types` | insert only new `(id, last_updated)` |
-| Gold | `transformations/gold.py` | `gold.<same names>` | MERGE by id: one row per bike/station/plan |
+| Silver | `transformations/silver.py` | `silver.divvy_bikes_status`, `divvy_station_status`, `divvy_station_information`, `divvy_system_pricing_plan`, `divvy_vehicle_types` | insert only new `(id, last_updated)`; bike status keeps 30 days |
+| Gold | `transformations/gold.py` | `gold.<same names>` | overwrite with the latest snapshot: one row per bike/station/plan |
+| Gold | `transformations/gold.py` | `gold.divvy_vehicle_availability` (bike status only) | MERGE of the hours since the last run |
 
 `pre_clean` moves files from the previous run to `bkp/` and `post_clean` deletes backups older than `n_days`.
 
@@ -35,13 +37,50 @@ different fields. The old shared table `bronze.divvy_bikes` was split with
 
 ```python
 # etl/divvy_bikes/transformations/silver.py
-append_new(self.spark, df, table_path('silver', 'divvy_bikes_status'),
-           keys=['bike_id', 'last_updated'])
+append_new(spark, rows, table_path('silver', cfg['table']), keys=[cfg['key'], 'last_updated'])
 ```
 
-- Gold keeps one row per key, taken from the latest snapshot in silver:
+- Each feed is one entry of `FEEDS` (list inside `data`, key, typed columns), and `snapshot_rows` does the work for
+  all of them.
+
+- Gold is the current state: it is overwritten with the latest snapshot in silver, one row per key. A MERGE would
+  keep the bikes that left the feed (GBFS rotates bike ids after every trip):
 
 ```python
 # etl/divvy_bikes/transformations/gold.py
-.merge(df.dropDuplicates(['bike_id']).alias('as_now'), 'as_is.bike_id = as_now.bike_id')
+def latest_snapshot(df: SparkDataFrame, key: str) -> SparkDataFrame:
+    return latest_rows(df, 'last_updated').dropDuplicates([key])
 ```
+
+### Bike status: vehicles per station and hour
+
+`bike_status` lists the e-bikes and e-scooters that are not in a rental. Their ids change after every trip (GBFS
+privacy rule), so a vehicle cannot be followed over time: across 6 snapshots, 10,951 ids appeared and none was in all
+of them. The useful history is per area, so:
+
+- Silver keeps every vehicle for 30 days (deleted by the silver task itself, so the table keeps one writer).
+- `gold.divvy_bikes_status` is the latest snapshot, for a map of the vehicles available now.
+- `gold.divvy_vehicle_availability` has one row per Chicago hour, station and vehicle type: `avg_vehicles` (a
+  snapshot without vehicles at the station counts as zero), `avg_range_m` and `snapshots`. A vehicle belongs to the
+  closest station within 300 m (`station_id` null when there is none). Stations are compared only within a 0.01
+  degree grid cell and its neighbours, so the distance check stays small. Each run recomputes the last hour already
+  in gold, which may have been partial, and adds the new ones.\r\n
+## Streaming station status
+
+`station_status` also runs as a stream, next to the batch DAG above:
+
+| Step | Code | Output |
+|---|---|---|
+| Producer | `streaming/producer.py` (`divvy-producer` container) | Kafka topic `divvy.station_status`: one message per station, key `station_id`, value the station JSON plus the feed's `last_updated`; a snapshot already sent is skipped |
+| Bronze | `streaming/transformations/station_status_tables.py` | `bronze.divvy_station_status_events`: streaming table, each run appends only the offsets not read before, with the Kafka timestamp, partition and offset |
+| Gold | same file | `gold.divvy_station_status_now`: materialized view, the newest message of each station, also stations that left the feed |
+| Gold | same file | `gold.divvy_system_availability`: materialized view, totals of the stations in service at each snapshot of the last 7 days (bikes, e-bikes, free docks, empty and full stations, `time_chicago`) |
+
+The pipeline is a Spark Declarative Pipeline (`streaming/spark-pipeline.yml`). It runs on the Spark Connect server,
+whose catalog is the Hive metastore in Postgres, and keeps the Kafka offsets in
+`data/pipelines/divvy_station_status`. The transformations are plain functions in `streaming/station_status.py`,
+tested in `tests/test_divvy_streaming.py`. They avoid `withColumn`, `struct('*')` and `dropDuplicates`, which hid the
+source table from the pipeline (see incident 8 in the README).
+
+The Superset dashboard "Divvy Bikes: stations now" (`superset/dashboards/divvy/`) maps the stations by availability
+and charts the last 24 hours from these gold tables.

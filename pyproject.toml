@@ -6,10 +6,16 @@ requires-python = ">=3.12"
 # Local environment for tests, lint and notebooks (uv sync).
 # The Docker images take their versions from .env and requirements.txt.
 dependencies = [
-    "pyspark==4.0.1",
-    "delta-spark==4.0.0",
+    "pyspark[pipelines]==4.2.1",
+    "delta-spark==4.4.0",
     "requests>=2.32",
+    "confluent-kafka>=2.16",
+    "pandas<3",  # PySpark 4.2 does not fully support pandas 3 yet
 ]
+
+[tool.uv]
+# delta-spark 4.4.0 caps pyspark at 4.2.0, the release it was built on; the override keeps the 4.2.1 patch release
+override-dependencies = ["pyspark==4.2.1"]
 
 [dependency-groups]
 dev = [

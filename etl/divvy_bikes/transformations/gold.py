@@ -1,389 +1,96 @@
+"""
+Divvy gold: the current state, i.e. the latest snapshot of each silver table, one row per key.
+
+The table is overwritten on every run. The MERGE used before kept the rows that left the feed: bike ids rotate after
+every trip (GBFS), so gold.divvy_bikes_status kept growing with bikes that no longer exist.
+"""
+from datetime import timedelta
+
 from delta.tables import DeltaTable
-from common.paths import table_path
-from pyspark.sql import SparkSession
-from pyspark.sql.functions import col
-from common.DeltaSpark import DeltaSpark
 from pyspark.sql import DataFrame as SparkDataFrame
-from divvy_bikes.utils.logo import divvy_logo, spark_logo
-from common.utils import Now, delta_logos
-from pyspark.sql.types import (StructType, StructField, StringType, DoubleType, TimestampType,
-                               BooleanType, LongType)
+from pyspark.sql import SparkSession
+from pyspark.sql.functions import (array, avg, broadcast, col, cos, count, countDistinct, date_trunc, explode, floor,
+                                   from_utc_timestamp, lit, max, min, min_by, radians, round, sqrt, when)
+
+from common.paths import table_path
+from common.utils import latest_rows, raise_if_empty, upsert, write_table
+
+# DAG argument -> (table name in silver and gold, key)
+TABLES = {
+    'gold_bike_status': ('divvy_bikes_status', 'bike_id'),
+    'gold_station_status': ('divvy_station_status', 'station_id'),
+    'gold_station_information': ('divvy_station_information', 'station_id'),
+    'gold_system_pricing_plan': ('divvy_system_pricing_plan', 'plan_id'),
+    'gold_vehicle_types': ('divvy_vehicle_types', 'vehicle_type_id'),
+}
 
 
-class Gold(Now):
-    _SHOW_LOG = True
-    _SHOW = True
-    _START_TIME = Now().now_datetime()
+def latest_snapshot(df: SparkDataFrame, key: str) -> SparkDataFrame:
+    """Rows with the highest last_updated (the latest snapshot), one per key."""
+    return latest_rows(df, 'last_updated').dropDuplicates([key])
 
-    def __init__(self, spark: SparkSession):
 
-        if not spark:
-            self.spark: SparkSession = DeltaSpark().initialize()
-        else:
-            self.spark: SparkSession = spark
+def publish(spark: SparkSession, table: str, key: str) -> None:
+    """Overwrites gold.<table> with the latest snapshot of silver.<table>."""
+    df = latest_snapshot(spark.read.format('delta').load(table_path('silver', table)), key)
+    raise_if_empty(df, f'silver.{table} is empty')
+    write_table(df, table_path('gold', table), overwrite_schema=True)
 
-        delta_logos('gold')
-        divvy_logo()
-        spark_logo()
-        self.log_message(show=self._SHOW_LOG, message=f'START TIME | {self._START_TIME}')
 
-    def gold_bike_status(self):
-        # --------------------------------------------------------------------------------------------------------------
-        if not DeltaTable.isDeltaTable(self.spark, table_path('gold', 'divvy_bikes_status')):
-            self.log_message(show=self._SHOW, message="CREATING gold.divvy_bikes_status", start=True)
-            schema = StructType([StructField('bike_id', StringType(), False),
-                                 StructField('vehicle_type_id', StringType(), True),
-                                 StructField('lat', DoubleType(), True),
-                                 StructField('lon', DoubleType(), True),
-                                 StructField('current_range_meters', DoubleType(), True),
-                                 StructField('rental_uris', StringType(), True),
-                                 StructField('is_reserved', BooleanType(), True),
-                                 StructField('is_disabled', BooleanType(), True),
-                                 StructField('last_updated', LongType(), True)])
-            brew_silver_df: SparkDataFrame = self.spark.createDataFrame([], schema)
-            brew_silver_df.write.format('delta') \
-                .mode('overwrite') \
-                .option("overwriteSchema", "True") \
-                .save(table_path('gold', 'divvy_bikes_status'))
-            self.log_message(show=self._SHOW, message="CREATING gold.divvy_bikes_status | OK", end=True)
-        # --------------------------------------------------------------------------------------------------------------
+# Vehicles of bike_status are attached to the closest station within this distance; farther ones get station_id null
+STATION_RADIUS_M = 300
+# Grid of 0.01 degree (about 1.1 x 0.8 km in Chicago): a station within 300 m is in the same or a neighbouring cell,
+# so each vehicle is only compared with the stations of 9 cells
+CELL = 0.01
 
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_bikes_status', start=True)
-        df:SparkDataFrame = (
-            self.spark.read.format('delta').load(table_path('silver', 'divvy_bikes_status'))
-                .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP')).alias('as_is')
-                .join(
-                    self.spark.read.format('delta').load(table_path('silver', 'divvy_bikes_status'))
-                        .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP'))
-                        .agg({"last_updated_ts": "max"})
-                        .withColumnRenamed('max(last_updated_ts)', 'last_updated_ts')
-                        .alias('as'), on=['last_updated_ts'], how='inner')
-                            )
 
-        self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_bikes_status | OK', end=True)
-        # --------------------------------------------------------------------------------------------------------------
+def nearest_station(vehicles: SparkDataFrame, stations: SparkDataFrame) -> SparkDataFrame:
+    """Adds station_id and distance_m of the closest station within STATION_RADIUS_M (null when there is none)."""
+    neighbours = array(lit(-1), lit(0), lit(1))
+    cells = (stations.select('station_id', col('lat').alias('s_lat'), col('lon').alias('s_lon'),
+                             floor(col('lat') / CELL).alias('cy'), floor(col('lon') / CELL).alias('cx'))
+                     .withColumn('dy', explode(neighbours)).withColumn('dx', explode(neighbours))
+                     .select('station_id', 's_lat', 's_lon', (col('cy') + col('dy')).alias('cy'),
+                             (col('cx') + col('dx')).alias('cx')))
+    # flat-earth distance: exact enough over a few hundred metres
+    distance = sqrt(((col('s_lat') - col('lat')) * 110_574) ** 2
+                    + ((col('s_lon') - col('lon')) * 111_320 * cos(radians(col('lat')))) ** 2)
+    return (vehicles.withColumn('cy', floor(col('lat') / CELL)).withColumn('cx', floor(col('lon') / CELL))
+                    .join(broadcast(cells), ['cy', 'cx'], 'left')
+                    .withColumn('distance_m', distance)
+                    .groupBy(*vehicles.columns)
+                    .agg(min_by('station_id', 'distance_m').alias('station_id'), min('distance_m').alias('distance_m'))
+                    .withColumn('station_id', when(col('distance_m') <= STATION_RADIUS_M, col('station_id'))))
 
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='SAVING DATA | gold.divvy_bikes_status', start=True)
-        delta_table_silver = DeltaTable.forPath(sparkSession=self.spark,
-                                                path=table_path('gold', 'divvy_bikes_status'))
 
-        (delta_table_silver
-         .alias('as_is')
-         .merge(df.dropDuplicates(['bike_id']).alias('as_now'), 'as_is.bike_id = as_now.bike_id')
-         .whenMatchedUpdate(
-            set={
-                'vehicle_type_id': 'as_now.vehicle_type_id',
-                'lat': 'as_now.lat',
-                'lon': 'as_now.lon',
-                'current_range_meters': 'as_now.current_range_meters',
-                'rental_uris': 'as_now.rental_uris',
-                'is_reserved': 'as_now.is_reserved',
-                'is_disabled': 'as_now.is_disabled',
-                'last_updated': 'as_now.last_updated'})
-         .whenNotMatchedInsert(
-            values={
-                'bike_id': 'as_now.bike_id',
-                'vehicle_type_id': 'as_now.vehicle_type_id',
-                'lat': 'as_now.lat',
-                'lon': 'as_now.lon',
-                'current_range_meters': 'as_now.current_range_meters',
-                'rental_uris': 'as_now.rental_uris',
-                'is_reserved': 'as_now.is_reserved',
-                'is_disabled': 'as_now.is_disabled',
-                'last_updated': 'as_now.last_updated'})
-         .execute())
+def hourly_availability(vehicles: SparkDataFrame) -> SparkDataFrame:
+    """
+    Average vehicles available per Chicago hour, station and vehicle type. A snapshot of the hour without vehicles at
+    a station counts as zero, so the average divides by every snapshot of the hour.
+    """
+    vehicles = vehicles.withColumn('hour_chicago', date_trunc('hour', from_utc_timestamp('last_updated_ts',
+                                                                                         'America/Chicago')))
+    snapshots = vehicles.groupBy('hour_chicago').agg(countDistinct('last_updated').alias('snapshots'))
+    return (vehicles.groupBy('hour_chicago', 'station_id', 'vehicle_type_id')
+                    .agg(count('*').alias('vehicles'), avg('current_range_meters').alias('range_m'))
+                    .join(snapshots, 'hour_chicago')
+                    .select('hour_chicago', 'station_id', 'vehicle_type_id',
+                            round(col('vehicles') / col('snapshots'), 2).alias('avg_vehicles'),
+                            round('range_m').alias('avg_range_m'), 'snapshots'))
 
-        self.log_message(show=self._SHOW_LOG, message='SAVING DATA | gold.divvy_bikes_status_now | OK', end=True)
 
-        self.spark.stop()
-
-    def gold_station_information(self):
-        # --------------------------------------------------------------------------------------------------------------
-        if not DeltaTable.isDeltaTable(self.spark, table_path('gold', 'divvy_station_information')):
-            self.log_message(show=self._SHOW, message="CREATING gold.divvy_station_information", start=True)
-            schema = StructType([StructField('station_id', StringType(), False),
-                                 StructField('name', StringType(), True),
-                                 StructField('short_name', StringType(), True),
-                                 StructField('lat', DoubleType(), True),
-                                 StructField('lon', DoubleType(), True),
-                                 StructField('rental_uris', StringType(), True),
-                                 StructField('last_updated', LongType(), True)])
-            brew_silver_df: SparkDataFrame = self.spark.createDataFrame([], schema)
-            brew_silver_df.write.format('delta') \
-                .mode('overwrite') \
-                .option("overwriteSchema", "True") \
-                .save(table_path('gold', 'divvy_station_information'))
-            self.log_message(show=self._SHOW, message="CREATING gold.divvy_station_information | OK", end=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_station_information',
-                         start=True)
-        df:SparkDataFrame = (
-            self.spark.read.format('delta').load(table_path('silver', 'divvy_station_information'))
-                .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP')).alias('as_is')
-                .join(
-                    self.spark.read.format('delta').load(table_path('silver', 'divvy_station_information'))
-                        .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP'))
-                        .agg({"last_updated_ts": "max"})
-                        .withColumnRenamed('max(last_updated_ts)', 'last_updated_ts')
-                        .alias('as_now'), on=['last_updated_ts'], how='inner'))
-
-        self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_station_information | OK',
-                         end=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        delta_table_silver = DeltaTable.forPath(sparkSession=self.spark,
-                                                path=table_path('gold', 'divvy_station_information'))
-
-        (delta_table_silver
-         .alias('as_is')
-         .merge(df.dropDuplicates(['station_id']).alias('as_now'), 'as_is.station_id = as_now.station_id')
-         .whenMatchedUpdate(
-            set={
-                'name': 'as_now.name',
-                'lat': 'as_now.lat',
-                'lon': 'as_now.lon',
-                'short_name': 'as_now.short_name',
-                'rental_uris': 'as_now.rental_uris',
-                'last_updated': 'as_now.last_updated'})
-         .whenNotMatchedInsert(
-            values={
-                'station_id': 'as_now.station_id',
-                'name': 'as_now.name',
-                'lat': 'as_now.lat',
-                'lon': 'as_now.lon',
-                'short_name': 'as_now.short_name',
-                'rental_uris': 'as_now.rental_uris',
-                'last_updated': 'as_now.last_updated'})
-         .execute())
-
-        self.log_message(show=self._SHOW_LOG,
-                         message='SAVING DATA | gold.divvy_station_information_now | OK', end=True)
-
-        self.spark.stop()
-
-    def gold_station_status(self):
-        # --------------------------------------------------------------------------------------------------------------
-        if not DeltaTable.isDeltaTable(self.spark, table_path('gold', 'divvy_station_status')):
-            self.log_message(show=self._SHOW, message="CREATING gold.divvy_station_status", start=True)
-            schema = StructType([StructField('num_bikes_disabled', LongType(), True),
-                                 StructField('num_docks_disabled', LongType(), True),
-                                 StructField('is_returning', LongType(), True),
-                                 StructField('is_renting', LongType(), True),
-                                 StructField('vehicle_types_available', StringType(), True),
-                                 StructField('num_ebikes_available', LongType(), True),
-                                 StructField('is_installed', LongType(), True),
-                                 StructField('last_reported', LongType(), True),
-                                 StructField('num_scooters_unavailable', LongType(), True),
-                                 StructField('num_docks_available', LongType(), True),
-                                 StructField('num_bikes_available', LongType(), True),
-                                 StructField('station_id', StringType(), True),
-                                 StructField('num_scooters_available', LongType(), True),
-                                 StructField('last_updated', LongType(), True),
-                                 StructField('last_updated_ts', TimestampType(), True),
-                                 StructField('last_reported_ts', TimestampType(), True)])
-
-            brew_silver_df: SparkDataFrame = self.spark.createDataFrame([], schema)
-            brew_silver_df.write.format('delta') \
-                .mode('overwrite') \
-                .option("overwriteSchema", "True") \
-                .save(table_path('gold', 'divvy_station_status'))
-            self.log_message(show=self._SHOW, message="CREATING gold.divvy_station_status | OK", end=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_station_status', start=True)
-        df:SparkDataFrame = (
-            self.spark.read.format('delta').load(table_path('silver', 'divvy_station_status'))
-                .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP')).alias('as_is')
-                .join(
-                    self.spark.read.format('delta').load(table_path('silver', 'divvy_station_status'))
-                        .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP'))
-                        .agg({"last_updated_ts": "max"})
-                        .withColumnRenamed('max(last_updated_ts)', 'last_updated_ts')
-                        .alias('as_now'), on=['last_updated_ts'], how='inner'))
-
-        self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_station_status | OK',
-                         end=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='SAVING DATA | gold.divvy_station_status', start=True)
-        delta_table_silver = DeltaTable.forPath(sparkSession=self.spark,
-                                                path=table_path('gold', 'divvy_station_status'))
-
-        (delta_table_silver
-         .alias('as_is')
-         .merge(df.dropDuplicates(['station_id']).alias('as_now'), 'as_is.station_id = as_now.station_id')
-         .whenMatchedUpdate(
-            set={
-                'num_bikes_disabled': 'as_now.num_bikes_disabled',
-                'num_docks_disabled': 'as_now.num_docks_disabled',
-                'is_returning': 'as_now.is_returning',
-                'is_renting': 'as_now.is_renting',
-                'vehicle_types_available': 'as_now.vehicle_types_available',
-                'num_ebikes_available': 'as_now.num_ebikes_available',
-                'is_installed': 'as_now.is_installed',
-                'last_reported': 'as_now.last_reported',
-                'num_scooters_unavailable': 'as_now.num_scooters_unavailable',
-                'num_docks_available': 'as_now.num_docks_available',
-                'num_bikes_available': 'as_now.num_bikes_available',
-                'num_scooters_available': 'as_now.num_scooters_available',
-                'last_updated': 'as_now.last_updated',
-                'last_updated_ts': 'as_now.last_updated_ts'})
-         .whenNotMatchedInsert(
-            values={
-                'num_bikes_disabled': 'as_now.num_bikes_disabled',
-                'num_docks_disabled': 'as_now.num_docks_disabled',
-                'is_returning': 'as_now.is_returning',
-                'is_renting': 'as_now.is_renting',
-                'vehicle_types_available': 'as_now.vehicle_types_available',
-                'num_ebikes_available': 'as_now.num_ebikes_available',
-                'is_installed': 'as_now.is_installed',
-                'last_reported': 'as_now.last_reported',
-                'num_scooters_unavailable': 'as_now.num_scooters_unavailable',
-                'num_docks_available': 'as_now.num_docks_available',
-                'num_bikes_available': 'as_now.num_bikes_available',
-                'station_id': 'as_now.station_id',
-                'num_scooters_available': 'as_now.num_scooters_available',
-                'last_updated': 'as_now.last_updated',
-                'last_updated_ts': 'as_now.last_updated_ts'})
-         .execute())
-
-        self.log_message(show=self._SHOW_LOG,
-                         message='SAVING DATA | gold.station_status_now | OK', end=True)
-
-        self.spark.stop()
-
-    def gold_system_pricing_plan(self):
-        # --------------------------------------------------------------------------------------------------------------
-        if not DeltaTable.isDeltaTable(self.spark, table_path('gold', 'divvy_system_pricing_plan')):
-            self.log_message(show=self._SHOW, message="CREATING gold.divvy_system_pricing_plan", start=True)
-            schema = StructType([StructField('currency', StringType(), True),
-                                 StructField('description', StringType(), True),
-                                 StructField('name', StringType(), True),
-                                 StructField('price', DoubleType(), True),
-                                 StructField('plan_id', StringType(), True),
-                                 StructField('is_taxable', BooleanType(), True),
-                                 StructField('per_min_pricing', StringType(), True),
-                                 StructField('last_updated', LongType(), True)])
-
-            brew_silver_df: SparkDataFrame = self.spark.createDataFrame([], schema)
-            brew_silver_df.write.format('delta') \
-                .mode('overwrite') \
-                .option("overwriteSchema", "True") \
-                .save(table_path('gold', 'divvy_system_pricing_plan'))
-            self.log_message(show=self._SHOW, message="CREATING gold.divvy_system_pricing_plan | OK", end=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_system_pricing_plan',
-                         start=True)
-        df:SparkDataFrame = (
-            self.spark.read.format('delta').load(table_path('silver', 'divvy_system_pricing_plan'))
-                .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP')).alias('as_is')
-                .join(
-                    self.spark.read.format('delta').load(table_path('silver', 'divvy_system_pricing_plan'))
-                        .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP'))
-                        .agg({"last_updated_ts": "max"})
-                        .withColumnRenamed('max(last_updated_ts)', 'last_updated_ts')
-                        .alias('as_now'), on=['last_updated_ts'], how='inner'))
-
-        self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_system_pricing_plan | OK',
-                         end=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='SAVING DATA | gold.divvy_system_pricing_plan', start=True)
-        delta_table_silver = DeltaTable.forPath(sparkSession=self.spark,
-                                                path=table_path('gold', 'divvy_system_pricing_plan'))
-
-        (delta_table_silver
-         .alias('as_is')
-         .merge(df.dropDuplicates(['plan_id']).alias('as_now'), 'as_is.plan_id = as_now.plan_id')
-         .whenMatchedUpdate(
-            set={
-                'currency': 'as_now.currency',
-                'description': 'as_now.description',
-                'name': 'as_now.name',
-                'price': 'as_now.price',
-                'is_taxable': 'as_now.is_taxable',
-                'per_min_pricing': 'as_now.per_min_pricing',
-                'last_updated': 'as_now.last_updated'})
-         .whenNotMatchedInsert(
-            values={
-                'currency': 'as_now.currency',
-                'description': 'as_now.description',
-                'name': 'as_now.name',
-                'price': 'as_now.price',
-                'plan_id': 'as_now.plan_id',
-                'is_taxable': 'as_now.is_taxable',
-                'per_min_pricing': 'as_now.per_min_pricing',
-                'last_updated': 'as_now.last_updated'})
-         .execute())
-
-        self.log_message(show=self._SHOW_LOG,
-                         message='SAVING DATA | gold.divvy_system_pricing_plan_now | OK', end=True)
-
-        self.spark.stop()
-
-    def gold_vehicle_types(self):
-        # --------------------------------------------------------------------------------------------------------------
-        if not DeltaTable.isDeltaTable(self.spark, table_path('gold', 'divvy_vehicle_types')):
-            self.log_message(show=self._SHOW, message="CREATING gold.divvy_vehicle_types", start=True)
-            schema = StructType([StructField('form_factor', StringType(), True),
-                                 StructField('propulsion_type', StringType(), True),
-                                 StructField('vehicle_type_id', StringType(), True),
-                                 StructField('last_updated', LongType(), True), ])
-
-            brew_silver_df: SparkDataFrame = self.spark.createDataFrame([], schema)
-            brew_silver_df.write.format('delta') \
-                .mode('overwrite') \
-                .option("overwriteSchema", "True") \
-                .save(table_path('gold', 'divvy_vehicle_types'))
-            self.log_message(show=self._SHOW, message="CREATING gold.divvy_vehicle_types | OK", end=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_vehicle_types', start=True)
-        df: SparkDataFrame = (
-                self.spark.read.format('delta').load(table_path('silver', 'divvy_vehicle_types'))
-                    .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP')).alias('as_is')
-                    .join(
-                        self.spark.read.format('delta').load(table_path('silver', 'divvy_vehicle_types'))
-                            .withColumn('last_updated_ts', col('last_updated').cast('TIMESTAMP'))
-                            .agg({"last_updated_ts": "max"})
-                            .withColumnRenamed('max(last_updated_ts)', 'last_updated_ts')
-                            .alias('as_now'), on=['last_updated_ts'], how='inner'))
-
-        self.log_message(show=self._SHOW_LOG, message='READING SILVER DATA | silver.divvy_vehicle_types | OK', end=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        # --------------------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='SAVING DATA | gold.divvy_vehicle_types', start=True)
-        delta_table_silver = DeltaTable.forPath(sparkSession=self.spark,
-                                                path=table_path('gold', 'divvy_vehicle_types'))
-
-        (delta_table_silver
-         .alias('as_is')
-         .merge(df.dropDuplicates(['vehicle_type_id']).alias('as_now'), 'as_is.vehicle_type_id = as_now.vehicle_type_id')
-         .whenMatchedUpdate(
-            set={
-                'form_factor': 'as_now.form_factor',
-                'propulsion_type': 'as_now.propulsion_type',
-                'last_updated': 'as_now.last_updated'})
-         .whenNotMatchedInsert(
-            values={
-                'form_factor': 'as_now.form_factor',
-                'propulsion_type': 'as_now.propulsion_type',
-                'vehicle_type_id': 'as_now.vehicle_type_id',
-                'last_updated': 'as_now.last_updated'})
-         .execute())
-
-        self.log_message(show=self._SHOW_LOG,
-                         message='SAVING DATA | gold.divvy_vehicle_types_now | OK', end=True)
-
-        self.spark.stop()
+def publish_availability(spark: SparkSession) -> None:
+    """Upserts the hours of silver.divvy_bikes_status from the last hour already in gold (it may have been partial)."""
+    target = table_path('gold', 'divvy_vehicle_availability')
+    vehicles = spark.read.format('delta').load(table_path('silver', 'divvy_bikes_status')).select(
+        'last_updated', 'last_updated_ts', 'bike_id', 'vehicle_type_id', 'current_range_meters', 'lat', 'lon')
+    if DeltaTable.isDeltaTable(spark, target):
+        # the hour is in Chicago time; compare in UTC with a day of margin and let the hour filter below decide
+        last = spark.read.format('delta').load(target).agg(max('hour_chicago')).first()[0]
+        vehicles = vehicles.filter(col('last_updated_ts') >= lit(last - timedelta(days=1)))
+    stations = latest_rows(spark.read.format('delta').load(table_path('silver', 'divvy_station_information')),
+                           'last_updated').select('station_id', 'lat', 'lon')
+    hourly = hourly_availability(nearest_station(vehicles, stations))
+    if DeltaTable.isDeltaTable(spark, target):
+        hourly = hourly.filter(col('hour_chicago') >= lit(last))
+    upsert(spark, hourly, target, keys=['hour_chicago', 'station_id', 'vehicle_type_id'])

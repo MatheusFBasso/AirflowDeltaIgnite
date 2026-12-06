@@ -19,3 +19,5 @@ notebooks/spark-warehouse/
 
 # Local files
 notebooks/*.zip
+.ipynb_checkpoints/
+Tests.ipynb

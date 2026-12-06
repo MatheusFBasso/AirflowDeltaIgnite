@@ -1,0 +1,22 @@
+database_name: Divvy warehouse (DuckDB)
+sqlalchemy_uri: 'duckdb:///:memory:'
+cache_timeout: null
+expose_in_sqllab: true
+allow_run_async: false
+allow_ctas: false
+allow_cvas: false
+allow_dml: false
+allow_file_upload: false
+extra:
+  engine_params:
+    connect_args:
+      preload_extensions:
+      - icu
+      - delta
+      config:
+        TimeZone: UTC
+        extension_directory: /app/duckdb_extensions
+impersonate_user: false
+configuration_method: sqlalchemy_form
+uuid: 843a35b7-a923-476b-b33f-29e8728387e4
+version: 1.0.0

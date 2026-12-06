@@ -1,13 +1,11 @@
+import sys
+
 from common.DeltaSpark import DeltaSpark
-from silver import Silver
+from silver import FEEDS, run
 
-if __name__ == "__main__":
-    import sys
-    if len(sys.argv) < 2:
-        raise ValueError('Argument 1 is required')
-    args = sys.argv[1]
-
-    if not callable(getattr(Silver, args, None)):
-        raise ValueError(f"Argument '{args}' is not a valid function!")
-
-    getattr(Silver(spark=DeltaSpark(app_name=f'Airflow | DivvyBikes | Silver |{args}|').initialize()), args)()
+if __name__ == '__main__':
+    if len(sys.argv) < 2 or sys.argv[1] not in FEEDS:
+        raise ValueError(f'Argument 1 must be one of {list(FEEDS)}')
+    spark = DeltaSpark(app_name=f'Airflow | DivvyBikes | Silver | {sys.argv[1:]}').initialize()
+    run(spark, sys.argv[1])
+    spark.stop()

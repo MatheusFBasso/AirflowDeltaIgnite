@@ -39,7 +39,7 @@ from pyspark.sql.functions import avg, col, explode, lit, md5, pmod, sequence, t
 
 from common.DeltaSpark import DeltaSpark
 from common.paths import BASE_PATH
-from common.utils import Now, append_new
+from common.utils import log, append_new
 
 SNAPSHOT_SECONDS = 20 * 60
 START = 1767225600  # 2026-01-01 00:00 UTC
@@ -169,9 +169,9 @@ if __name__ == '__main__':
     parser.add_argument('--out', default=f'{BASE_PATH}/data/benchmark')
     args = parser.parse_args()
 
-    log = Now()
     spark = DeltaSpark(app_name='Benchmark small files').initialize()
     spark.conf.set('spark.databricks.delta.optimize.maxFileSize', str(args.target_file_mb * 2 ** 20))
+    spark.conf.set('spark.databricks.delta.autoCompact.enabled', 'false')  # small_files must stay small
     sc = spark.sparkContext
     count = args.days * 24 * 3600 // SNAPSHOT_SECONDS
 
@@ -183,10 +183,10 @@ if __name__ == '__main__':
         'layouts': {},
     }
     for layout in args.layouts.split(','):
-        log.log_message(f'{layout} | {count} snapshots x {args.stations} stations', start=True)
+        log(f'{layout} | {count} snapshots x {args.stations} stations')
         results['layouts'][layout] = benchmark_layout(spark, layout, f'{args.out}/{layout}', count, args.stations,
                                                       args.runs)
-        log.log_message(f'{layout} | {json.dumps(results["layouts"][layout])}', end=True)
+        log(f'{layout} | {json.dumps(results["layouts"][layout])}')
 
     with open(f'{args.out}/results.json', 'w') as file:
         json.dump(results, file, indent=2)

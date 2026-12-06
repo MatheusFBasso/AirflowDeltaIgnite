@@ -2,3 +2,7 @@
 # Airflow, PySpark and Delta versions come from .env as build args.
 # Since provider 6.0 the [pyspark] extra is needed for spark:// (standalone) connections.
 apache-airflow-providers-apache-spark[pyspark]==6.3.5
+# Kafka producer of the Divvy station_status stream
+confluent-kafka==2.16.2
+# PySpark 4.2 does not fully support pandas 3 yet (FutureWarning on import)
+pandas<3

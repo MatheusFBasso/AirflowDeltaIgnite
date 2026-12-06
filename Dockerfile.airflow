@@ -10,19 +10,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends default-jdk-hea
     apt-get autoremove -yqq --purge && \
     apt-get clean && rm -rf /var/lib/apt/lists/*
 
-ARG SPARK_VERSION=4.0.1
+ARG SPARK_VERSION=4.2.1
 ARG HADOOP_VERSION=3
-ARG DELTA_VERSION=4.0.0
-ARG SCALA_VERSION=2.13
-ARG ANTLR_VERSION=4.13.1
+ARG DELTA_VERSION=4.4.0
+COPY install-jars.sh /tmp/install-jars.sh
 RUN mkdir -p /opt/spark && \
     curl -fsSL https://archive.apache.org/dist/spark/spark-${SPARK_VERSION}/spark-${SPARK_VERSION}-bin-hadoop${HADOOP_VERSION}.tgz -o spark.tgz && \
     tar -xvf spark.tgz -C /opt/spark --strip-components=1 && \
     rm spark.tgz && \
-    mkdir -p /opt/spark/jars && \
-    curl -fsSL https://repo1.maven.org/maven2/io/delta/delta-spark_${SCALA_VERSION}/${DELTA_VERSION}/delta-spark_${SCALA_VERSION}-${DELTA_VERSION}.jar -o /opt/spark/jars/delta-spark_${SCALA_VERSION}-${DELTA_VERSION}.jar && \
-    curl -fsSL https://repo1.maven.org/maven2/io/delta/delta-storage/${DELTA_VERSION}/delta-storage-${DELTA_VERSION}.jar -o /opt/spark/jars/delta-storage-${DELTA_VERSION}.jar && \
-    curl -fsSL https://repo1.maven.org/maven2/org/antlr/antlr4-runtime/${ANTLR_VERSION}/antlr4-runtime-${ANTLR_VERSION}.jar -o /opt/spark/jars/antlr4-runtime-${ANTLR_VERSION}.jar
+    sed -i 's/\r$//' /tmp/install-jars.sh && SPARK_HOME=/opt/spark bash /tmp/install-jars.sh
 
 COPY requirements.txt /tmp/requirements.txt
 
@@ -32,10 +28,12 @@ ENV JAVA_HOME=/usr/lib/jvm/default-java
 ENV SPARK_HOME=/opt/spark
 ENV PATH=$PATH:${JAVA_HOME}/bin:${SPARK_HOME}/bin:${SPARK_HOME}/sbin
 
-# pyspark-client (needed by the Spark provider) is pinned to the same version as pyspark: both install the pyspark package
+# pyspark-client (needed by the Spark provider) is pinned to the same version as pyspark: both install the pyspark package.
+# The [pipelines] extra brings what the Declarative Pipelines client (pyspark.pipelines.cli) needs.
+# delta-spark 4.4.0 caps pyspark at 4.2.0, the release it was built on; --no-deps keeps the 4.2.1 patch release.
 RUN pip install --no-cache-dir "apache-airflow==${AIRFLOW_VERSION}" \
-    "pyspark==${SPARK_VERSION}" "pyspark-client==${SPARK_VERSION}" "delta-spark==${DELTA_VERSION}" \
-    -r /tmp/requirements.txt
+    "pyspark[pipelines]==${SPARK_VERSION}" "pyspark-client==${SPARK_VERSION}" -r /tmp/requirements.txt && \
+    pip install --no-cache-dir --no-deps "delta-spark==${DELTA_VERSION}"
 
 COPY conf/spark-defaults.conf ${SPARK_HOME}/conf/spark-defaults.conf
 COPY conf/log4j2.properties ${SPARK_HOME}/conf/log4j2.properties

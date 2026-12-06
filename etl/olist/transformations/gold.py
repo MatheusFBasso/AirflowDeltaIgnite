@@ -1,223 +1,65 @@
-from common.utils import Now, delta_logos, safe_save_to_delta
-from common.paths import table_path
-from pyspark.sql import SparkSession
-from pyspark.sql.functions import col, when, lit, datediff
-from common.DeltaSpark import DeltaSpark
-from olist.utils.paths import spark_path
+"""
+Olist gold: delivery performance of orders and sellers, one value per column so BI tools can chart it.
+
+Revenue per seller is the sum of its items (price + freight). Summing the payments of the orders instead counts an
+order once per item and credits the whole order to each of its sellers (incident 6 in the README).
+"""
+from pyspark.sql import Column
 from pyspark.sql import DataFrame as SparkDataFrame
-from olist.utils.logo import olist_logo, spark_logo
-from pyspark.sql.types import DecimalType, DateType, IntegerType
-from datetime import datetime
+from pyspark.sql.functions import avg, col, count, current_date, datediff, round, sum, when
+from pyspark.sql.types import DecimalType
+
+# Days between the delivery and the estimated date (negative = early): the first upper bound that fits wins.
+# The number in front keeps the classes in order in charts.
+DELIVERY_CLASSES = [
+    (-13, '1. Excellent (13+ days early)'),
+    (-6, '2. Great (6-12 days early)'),
+    (0, '3. Good (0-5 days early)'),
+    (3, '4. Tolerable (1-3 days late)'),
+    (7, '5. Bad (4-7 days late)'),
+    (14, '6. Serious (8-14 days late)'),
+    (28, '7. Very bad (15-28 days late)'),
+    (None, '8. Critical (29+ days late)'),
+]
 
 
-class Gold(Now):
-    _SHOW_LOG = True
-    _SHOW = True
-
-    def __init__(self, spark: SparkSession):
-
-        if not spark:
-            self.spark: SparkSession = DeltaSpark().initialize()
-        else:
-            self.spark: SparkSession = spark
-
-        delta_logos('gold')
-        olist_logo()
-        spark_logo()
+def delivery_class(days: Column) -> Column:
+    label = when(days <= DELIVERY_CLASSES[0][0], DELIVERY_CLASSES[0][1])
+    for bound, name in DELIVERY_CLASSES[1:-1]:
+        label = label.when(days <= bound, name)
+    return label.otherwise(DELIVERY_CLASSES[-1][1])
 
 
-    def safe_load_silver_delta_tables(self, table_name:str, view_name:str=None, return_df: bool=True):
-        self.log_message(show=self._SHOW_LOG, message=f'LOADING SILVER | {table_name}', start=True)
-        df: SparkDataFrame = self.spark.read\
-                                 .format('delta')\
-                                 .load(table_path('silver', table_name))
-
-        if view_name is None and return_df is True:
-            self.log_message(show=self._SHOW_LOG, message='returning spark dataframe', sep='.')
-
-        elif view_name is not None and return_df is False:
-            self.log_message(show=self._SHOW_LOG, message=f'creating view {view_name}', sep='.')
-            df.createOrReplaceTempView(view_name)
-            self.log_message(show=self._SHOW_LOG, message=f'creating view {view_name} | OK', sep='.')
-            self.log_message(show=self._SHOW_LOG, message=f'LOADING SILVER | {table_name}', end=True)
-            return None
-
-        else:
-            self.log_message(show=self._SHOW_LOG, message='returning spark dataframe', sep='.')
-            self.log_message(show=self._SHOW_LOG, message=f'creating view {view_name}', sep='.')
-            df.createOrReplaceTempView(view_name)
-            self.log_message(show=self._SHOW_LOG, message=f'creating view {view_name} | OK', sep='.')
-
-        self.log_message(show=self._SHOW_LOG, message=f'LOADING SILVER | {table_name}', end=True)
-        return df
+def delivered_orders(orders: SparkDataFrame) -> SparkDataFrame:
+    """Delivered orders with days_vs_estimate (negative = early) and delivery_class."""
+    days = datediff('order_delivered_customer_date', 'order_estimated_delivery_date')
+    return (orders.filter((col('order_status') == 'delivered') & days.isNotNull())
+                  .withColumn('days_vs_estimate', days)
+                  .withColumn('delivery_class', delivery_class(days)))
 
 
-    def create_orders_diff(self, orders_df: SparkDataFrame) -> SparkDataFrame:
-        self.log_message(show=self._SHOW_LOG, message='CREATING ORDERS DIFF', start=True)
-        df = (orders_df.
-             withColumn('delivery_diff_promissed',
-                        datediff(
-                            col('order_delivered_customer_date'),
-                            col('order_estimated_delivery_date')
-                                 )).
-             select('order_id', 'customer_id', 'delivery_diff_promissed').
-             where(col('delivery_diff_promissed').isNotNull())
-             )
-        self.log_message(show=self._SHOW_LOG, message='CREATING ORDERS DIFF | OK', end=True)
-        return df
+def delivery_time_table(orders: SparkDataFrame) -> SparkDataFrame:
+    """Share of the delivered orders in each delivery class."""
+    delivered = delivered_orders(orders)
+    total = delivered.count()
+    return (delivered.groupBy('delivery_class').agg(count('*').cast('int').alias('orders'))
+                     .withColumn('share_pct', (col('orders') / total * 100).cast(DecimalType(5, 2)))
+                     .withColumn('load_date', current_date()))
 
 
-    def delivery_time_table(self):
-        # -- Step 1 ----------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='LOADING ORDERS', start=True)
-        df_orders: SparkDataFrame = self.spark.read.format('delta')\
-                                        .load(table_path('silver', 'olist_orders_dataset'))
-        self.log_message(show=self._SHOW_LOG, message='LOADING ORDERS | OK', end=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        # -- Step 2 ----------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='GETTING ORDERS DIFF', start=True)
-        df_orders_diff: SparkDataFrame = self.create_orders_diff(df_orders)
-
-        df_orders = df_orders.join(df_orders_diff, (df_orders.order_id == df_orders_diff.order_id) & (
-                    df_orders.customer_id == df_orders_diff.customer_id), how='inner').where(
-            col('order_status') == 'delivered')
-
-        del df_orders_diff
-        self.log_message(show=self._SHOW_LOG, message='GETTING ORDERS DIFF | OK', end=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        # -- Step 3 ----------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='APPLYING BUSINESS RULES', start=True)
-        df_orders = (df_orders.withColumn('analise_entrega',
-                                          when((col('delivery_diff_promissed') <= 0) & (
-                                                      col('delivery_diff_promissed') >= -5), 'B | BOM').
-                                          when((col('delivery_diff_promissed') <= -6) & (
-                                                      col('delivery_diff_promissed') >= -12), 'O | OTIMO').
-                                          when(col('delivery_diff_promissed') < -12, 'E | EXCELENTE').
-                                          when((col('delivery_diff_promissed') >= 1) & (
-                                                      col('delivery_diff_promissed') <= 3), 'T | TOLERAVEL').
-                                          when((col('delivery_diff_promissed') >= 4) & (
-                                                      col('delivery_diff_promissed') <= 7), 'R | RUIM').
-                                          when((col('delivery_diff_promissed') >= 8) & (
-                                                      col('delivery_diff_promissed') <= 14), 'G | GRAVE').
-                                          when((col('delivery_diff_promissed') >= 15) & (
-                                                      col('delivery_diff_promissed') <= 28), 'P | PESSIMO').
-                                          when(col('delivery_diff_promissed') > 28, 'U | URGENTE')
-                                          ))
-
-        df_orders_sigla = df_orders.groupBy('analise_entrega').count().withColumn('porcentagem', (
-                    col('count') / df_orders.count() * 100).cast(DecimalType(5, 2)))
-        df_orders_sigla = (df_orders_sigla.withColumnRenamed('analise_entrega', 'sigla').
-                           withColumnRenamed('count', 'ordens').
-                           withColumn('date_ref_carga', lit(datetime.now()).cast(DateType())).
-                           withColumn('ordens', col('ordens').cast(IntegerType())))
-
-        del df_orders
-        self.log_message(show=self._SHOW_LOG, message='APPLYING BUSINESS RULES | OK', end=True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        # -- Step 3 ----------------------------------------------------------------------------------------------------
-        safe_save_to_delta(df=df_orders_sigla,
-                           delta_layer='gold',
-                           table_name='olist_delivery_time_table',
-                           spark_path=spark_path)
-        # --------------------------------------------------------------------------------------------------------------
-
-        return True
-
-
-    def sellers_performance(self):
-        # -- Step 1 ----------------------------------------------------------------------------------------------------
-        self.safe_load_silver_delta_tables(table_name='olist_orders_dataset', view_name='orders')
-        self.safe_load_silver_delta_tables(table_name='olist_order_items_dataset', view_name='olist_order_items')
-        self.safe_load_silver_delta_tables(table_name='olist_order_payments_dataset', view_name='olist_payments')
-        self.safe_load_silver_delta_tables(table_name='olist_sellers_dataset', view_name='olist_sellers')
-        # --------------------------------------------------------------------------------------------------------------
-
-        # -- Step 2 ----------------------------------------------------------------------------------------------------
-        self.create_orders_diff(self.spark.table('orders')).createTempView('orders_datediff')
-        # --------------------------------------------------------------------------------------------------------------
-
-        # -- Step 3 ----------------------------------------------------------------------------------------------------
-        self.log_message(show=self._SHOW_LOG, message='APLLYING BUSINESS RULES', start=True)
-        df = self.spark.sql("""
-        WITH
-
-        sigla AS (
-             SELECT order_id, 
-                  CASE WHEN delivery_diff_promissed <=  0 AND delivery_diff_promissed >=  -5 THEN 'B | BOM'
-                       WHEN delivery_diff_promissed <= -6 AND delivery_diff_promissed >= -12 THEN 'O | OTIMO'
-                       WHEN delivery_diff_promissed < -12                                    THEN 'E | EXCELENTE'
-                       WHEN delivery_diff_promissed >=  1 AND delivery_diff_promissed <=  3  THEN 'T | TOLERAVEL'
-                       WHEN delivery_diff_promissed >=  4 AND delivery_diff_promissed <=  7  THEN 'R | RUIM'
-                       WHEN delivery_diff_promissed >=  8 AND delivery_diff_promissed <= 14  THEN 'G | GRAVE'
-                       WHEN delivery_diff_promissed >= 15 AND delivery_diff_promissed <= 28  THEN 'P | PESSIMO'
-                       WHEN delivery_diff_promissed >  28                                    THEN 'U | URGENTE'
-                       END AS sigla 
-             FROM orders_datediff
-        ),
-        
-        sigla_agrupada AS (
-             SELECT DISTINCT oi.seller_id, s.sigla, 
-                  COUNT(s.sigla) OVER(PARTITION BY oi.seller_id, s.sigla ORDER BY oi.seller_id) AS n_pedidos,
-                  ROUND(n_pedidos /
-                  COUNT(seller_id) OVER(PARTITION BY oi.seller_id ORDER BY oi.seller_id) *100, 2) AS proporcional
-             FROM olist_order_items AS oi
-                  INNER JOIN sigla AS s
-                       ON oi.order_id = s.order_id
-             ORDER BY proporcional DESC
-        ),
-        
-        sigla_final AS (
-          SELECT seller_id, COLLECT_LIST(CONCAT(sigla, '(', proporcional, '%)')) AS resumo, SUM(n_pedidos) AS n_pedidos
-          FROM sigla_agrupada
-          GROUP BY seller_id
-        ),
-        
-        orders AS (
-          SELECT oi.order_id, oi.seller_id
-          FROM olist_order_items as oi
-        ),
-        
-        sellers_total AS (
-          SELECT o.seller_id, SUM(p.payment_value) AS total
-          FROM orders AS o
-            INNER JOIN olist_payments AS p
-              ON o.order_id = p.order_id
-          WHERE p.payment_value IS NOT NULL
-          GROUP BY o.seller_id
-        ),
-        
-        sellers AS (
-          SELECT DISTINCT seller_id, seller_city, seller_state
-          FROM olist_sellers
-        )
-        
-        SELECT s.seller_id                                           AS id_vendedor, 
-               s.seller_city                                         AS cidade, 
-               s.seller_state                                        AS estado, 
-               total                                                 AS total, 
-               CAST(n_pedidos AS INTEGER)                            AS pedidos, 
-               COALESCE(CAST(sf.resumo AS STRING), 'Nao localizado') AS resumo_entregas,
-               CAST(NOW() AS DATE)                                   AS date_ref_carga
-        FROM sellers AS s
-          INNER JOIN sellers_total AS st
-            ON s.seller_id = st.seller_id
-          LEFT JOIN sigla_final AS sf
-            ON s.seller_id = sf.seller_id
-        ORDER BY total DESC, sf.n_pedidos DESC
-        """)
-
-        self.log_message(show=self._SHOW_LOG, message='APLLYING BUSINESS RULES | OK', end = True)
-        # --------------------------------------------------------------------------------------------------------------
-
-        # -- Step 4 ----------------------------------------------------------------------------------------------------
-        safe_save_to_delta(df=df,
-                           delta_layer='gold',
-                           table_name='olist_sellers_performance',
-                           mode='overwrite',
-                           partition_by='date_ref_carga')
-        # --------------------------------------------------------------------------------------------------------------
-
-        return True
+def sellers_performance(orders: SparkDataFrame, items: SparkDataFrame, sellers: SparkDataFrame) -> SparkDataFrame:
+    """One row per seller: orders, revenue and delivery performance."""
+    per_order = (items.groupBy('seller_id', 'order_id')
+                      .agg(sum(col('price') + col('freight_value')).alias('revenue'))
+                      .join(delivered_orders(orders).select('order_id', 'days_vs_estimate'), 'order_id', 'left'))
+    return (per_order.groupBy('seller_id')
+                     .agg(count('*').cast('int').alias('orders'),
+                          count('days_vs_estimate').cast('int').alias('delivered_orders'),
+                          sum('revenue').alias('revenue'),
+                          round(avg((col('days_vs_estimate') <= 0).cast('int')) * 100, 2).alias('on_time_pct'),
+                          round(avg('days_vs_estimate'), 1).alias('avg_days_vs_estimate'))
+                     .join(sellers.select('seller_id', col('seller_city').alias('city'),
+                                          col('seller_state').alias('state')), 'seller_id', 'left')
+                     .select('seller_id', 'city', 'state', 'orders', 'delivered_orders', 'revenue', 'on_time_pct',
+                             'avg_days_vs_estimate')
+                     .withColumn('load_date', current_date()))

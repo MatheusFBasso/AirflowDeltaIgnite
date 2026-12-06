@@ -389,7 +389,7 @@ def raise_if_empty(df: SparkDataFrame, message: str = 'No Data') -> None:
     Raises ValueError when the DataFrame has no rows.
 
     Uses count() on purpose: isEmpty() lets Spark read a single nested field, and when that field is missing in
-    some files (e.g. data.stations in bronze.divvy_bikes mixes station_status and station_information) the whole
+    some files (e.g. a table schema that gained fields after older files were written) the whole
     array is read as null and isEmpty() returns True for a DataFrame that has rows.
     """
     if df.count() == 0:

@@ -1,4 +1,4 @@
-FROM python:3.12-slim-bookworm
+FROM python:3.12-slim-trixie
 
 ARG SPARK_VERSION=4.0.1
 ARG HADOOP_VERSION=3
@@ -8,8 +8,7 @@ ARG ANTLR_VERSION=4.13.1
 ARG SPARK_DOWNLOAD_URL=https://archive.apache.org/dist/spark/spark-${SPARK_VERSION}/spark-${SPARK_VERSION}-bin-hadoop${HADOOP_VERSION}.tgz
 ARG DELTA_JAR_URL=https://repo1.maven.org/maven2/io/delta/delta-spark_${SCALA_VERSION}/${DELTA_VERSION}/delta-spark_${SCALA_VERSION}-${DELTA_VERSION}.jar
 
-RUN apt-get update && apt-get install -y curl default-jre procps && \
-    ln -s /usr/lib/jvm/java-17-openjdk-$(dpkg --print-architecture) /usr/lib/jvm/java-17 && \
+RUN apt-get update && apt-get install -y curl default-jre-headless procps && \
     curl -fsSL ${SPARK_DOWNLOAD_URL} -o spark.tgz && \
     tar -xvf spark.tgz -C /opt/ && \
     ln -s /opt/spark-${SPARK_VERSION}-bin-hadoop${HADOOP_VERSION} /opt/spark && \
@@ -24,7 +23,7 @@ RUN apt-get update && apt-get install -y curl default-jre procps && \
 ENV SPARK_HOME=/opt/spark
 ENV PATH=$PATH:${SPARK_HOME}/bin:${SPARK_HOME}/sbin
 ENV PYTHONPATH=${SPARK_HOME}/python:${SPARK_HOME}/python/lib/py4j-0.10.9.7-src.zip:$PYTHONPATH
-ENV JAVA_HOME=/usr/lib/jvm/java-17
+ENV JAVA_HOME=/usr/lib/jvm/default-java
 
 RUN pip install --no-cache-dir pyspark==${SPARK_VERSION} delta-spark==${DELTA_VERSION} jupyterlab
 

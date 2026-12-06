@@ -13,7 +13,7 @@ def test_log_message_goes_to_the_logger(caplog):
 
 
 def test_raise_if_empty_sees_rows_when_a_nested_field_is_missing_in_the_file(spark, tmp_path):
-    # bronze.divvy_bikes case: the table schema has fields from another feed that this file does not have
+    # the table schema has a nested field that this file does not have
     path = str(tmp_path / 'raw')
     spark.createDataFrame([(1, [(10,), (11,)])], 'last_updated long, stations array<struct<num_bikes: long>>') \
         .write.parquet(path)

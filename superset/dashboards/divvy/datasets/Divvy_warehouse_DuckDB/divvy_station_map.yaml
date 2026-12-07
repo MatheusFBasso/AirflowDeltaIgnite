@@ -22,8 +22,8 @@ sql: |-
               WHEN s.num_bikes_available <= 2 THEN '1-2 bikes'
               ELSE '3+ bikes' END AS availability,
          timezone('America/Chicago', s.last_reported_ts) AS last_reported_chicago
-  FROM delta_scan('/opt/airflow/data/warehouse/gold.db/divvy_station_status_now') AS s
-  JOIN delta_scan('/opt/airflow/data/warehouse/gold.db/divvy_station_information') AS i USING (station_id)
+  FROM delta_scan('s3://lakehouse/warehouse/gold.db/divvy_station_status_now') AS s
+  JOIN delta_scan('s3://lakehouse/warehouse/gold.db/divvy_station_information') AS i USING (station_id)
   WHERE s.is_installed = 1
 params: null
 template_params: null

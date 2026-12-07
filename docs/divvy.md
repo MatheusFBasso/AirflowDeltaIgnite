@@ -4,10 +4,11 @@ Ingests the [Divvy](https://divvybikes.com/system-data) bike share feeds of Chic
 snapshots in silver, the current state of each bike, station and plan in gold, and the hourly vehicles available near
 each station.
 
-- **DAGs**: `dags/divvy_bikes/DivvyBikesDagStatus.py` (every 20 min: `bike_status`, `station_status`) and
-  `dags/divvy_bikes/DivvyBikesInfoPricing.py` (daily 09:00: `station_information`, `system_pricing_plan`, `vehicle_types`).
+- **DAGs**: `dags/divvy_bikes/DivvyBikesDagStatus.py` (every 20 min: `bike_status`),
+  `dags/divvy_bikes/DivvyBikesInfoPricing.py` (daily 09:00: `station_information`, `system_pricing_plan`, `vehicle_types`)
+  and `dags/divvy_bikes/DivvyStationStatusStream.py` (every 5 min: the station status stream, see below).
 - **Code**: `etl/divvy_bikes/`
-- **Tables**: `/opt/airflow/data/warehouse/<layer>.db/<table>` (see `etl/common/paths.py`)
+- **Tables**: `s3a://lakehouse/warehouse/<layer>.db/<table>`, in the SeaweedFS bucket (see `etl/common/paths.py`)
 
 ## Flow
 
@@ -17,7 +18,7 @@ Each feed runs `pre_clean >> extract >> bronze >> silver >> gold >> post_clean`.
 |---|---|---|---|
 | Extract | `apis/divvy_bikes.py` | `data/raw_data/divvy_bikes/<feed>/extracted_at_<ts>.json` | one JSON file per run |
 | Bronze | `transformations/bronze.py` | `bronze.divvy_<feed>`, one table per feed | append, schema can evolve |
-| Silver | `transformations/silver.py` | `silver.divvy_bikes_status`, `divvy_station_status`, `divvy_station_information`, `divvy_system_pricing_plan`, `divvy_vehicle_types` | insert only new `(id, last_updated)`; bike status keeps 30 days |
+| Silver | `transformations/silver.py` | `silver.divvy_bikes_status`, `divvy_station_information`, `divvy_system_pricing_plan`, `divvy_vehicle_types` | insert only new `(id, last_updated)`; bike status keeps 30 days |
 | Gold | `transformations/gold.py` | `gold.<same names>` | overwrite with the latest snapshot: one row per bike/station/plan |
 | Gold | `transformations/gold.py` | `gold.divvy_vehicle_availability` (bike status only) | MERGE of the hours since the last run |
 
@@ -67,7 +68,10 @@ of them. The useful history is per area, so:
   in gold, which may have been partial, and adds the new ones.\r\n
 ## Streaming station status
 
-`station_status` also runs as a stream, next to the batch DAG above:
+`station_status` runs as a stream. `divvy-producer` publishes the feed to Kafka every minute and the
+`DivvyStationStatusStream` DAG runs the pipeline every 5 minutes (`pipeline_task` in `common/airflow_tasks.py`).
+The batch tables `bronze`/`silver`/`gold.divvy_station_status` stopped being updated on 2026-12-06 and are kept as
+history.
 
 | Step | Code | Output |
 |---|---|---|
@@ -78,7 +82,7 @@ of them. The useful history is per area, so:
 
 The pipeline is a Spark Declarative Pipeline (`streaming/spark-pipeline.yml`). It runs on the Spark Connect server,
 whose catalog is the Hive metastore in Postgres, and keeps the Kafka offsets in
-`data/pipelines/divvy_station_status`. The transformations are plain functions in `streaming/station_status.py`,
+`s3a://lakehouse/pipelines/divvy_station_status`. The transformations are plain functions in `streaming/station_status.py`,
 tested in `tests/test_divvy_streaming.py`. They avoid `withColumn`, `struct('*')` and `dropDuplicates`, which hid the
 source table from the pipeline (see incident 8 in the README).
 

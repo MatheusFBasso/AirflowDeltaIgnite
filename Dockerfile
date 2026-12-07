@@ -28,5 +28,5 @@ COPY entrypoint.sh /entrypoint.sh
 COPY with-metastore.sh ${SPARK_HOME}/bin/with-metastore
 COPY etl/common/resources.py /opt/spark/resources.py
 
-RUN sed -i 's/\r$//' /entrypoint.sh ${SPARK_HOME}/bin/with-metastore && \
+RUN sed -i 's/\r$//' /entrypoint.sh ${SPARK_HOME}/bin/with-metastore ${SPARK_HOME}/conf/spark-env.sh && \
     chmod +x /entrypoint.sh ${SPARK_HOME}/bin/with-metastore

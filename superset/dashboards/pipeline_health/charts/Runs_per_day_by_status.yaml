@@ -1,0 +1,40 @@
+slice_name: Runs per day, by status
+description: null
+certified_by: null
+certification_details: null
+viz_type: echarts_timeseries_bar
+params:
+  datasource: 3__table
+  viz_type: echarts_timeseries_bar
+  x_axis: started_at
+  time_grain_sqla: P1D
+  metrics:
+  - expressionType: SQL
+    sqlExpression: COUNT(*)
+    label: Runs
+    hasCustomLabel: true
+  groupby:
+  - status
+  adhoc_filters:
+  - clause: WHERE
+    comparator: Last week
+    expressionType: SIMPLE
+    operator: TEMPORAL_RANGE
+    subject: started_at
+  row_limit: 10000
+  color_scheme: supersetColors
+  show_legend: true
+  legendOrientation: top
+  legendType: scroll
+  rich_tooltip: true
+  x_axis_title: UTC
+  x_axis_title_margin: 30
+  y_axis_format: SMART_NUMBER
+  truncateYAxis: false
+  stack: Stack
+  x_axis_time_format: '%b %d'
+query_context: null
+cache_timeout: null
+uuid: 7d482c84-bc5b-45b8-9a58-cc2d7a4d3557
+version: 1.0.0
+dataset_uuid: be3b99f5-8190-4106-8109-b5117cd43957

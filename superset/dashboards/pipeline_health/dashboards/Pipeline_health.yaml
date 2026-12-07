@@ -1,0 +1,154 @@
+dashboard_title: Pipeline health
+description: null
+css: null
+slug: pipeline-health
+certified_by: null
+certification_details: null
+published: true
+uuid: bbeeffba-e906-4791-8d07-f1c10341534c
+position:
+  DASHBOARD_VERSION_KEY: v2
+  ROOT_ID:
+    type: ROOT
+    id: ROOT_ID
+    children:
+    - GRID_ID
+  GRID_ID:
+    type: GRID
+    id: GRID_ID
+    children:
+    - ROW-note
+    - ROW-latest
+    - ROW-daily
+    - ROW-divvy
+    parents:
+    - ROOT_ID
+  HEADER_ID:
+    id: HEADER_ID
+    type: HEADER
+    meta:
+      text: Pipeline health
+  ROW-note:
+    type: ROW
+    id: ROW-note
+    children:
+    - MARKDOWN-note
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  MARKDOWN-note:
+    type: MARKDOWN
+    id: MARKDOWN-note
+    children: []
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    - ROW-note
+    meta:
+      width: 12
+      height: 14
+      code: '**Pipeline health.** Every extract task records its run in the Postgres database `ops` (table `extract_runs`):
+        what it brought, how many requests and HTTP retries it took, how long it ran and whether it failed. A failed run followed
+        by a success with try 2 is a task Airflow ran again. Times in UTC; the dashboard refreshes every 5 minutes.'
+  ROW-latest:
+    type: ROW
+    id: ROW-latest
+    children:
+    - CHART-latest
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  ROW-daily:
+    type: ROW
+    id: ROW-daily
+    children:
+    - CHART-runs
+    - CHART-seconds
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  ROW-divvy:
+    type: ROW
+    id: ROW-divvy
+    children:
+    - CHART-divvy
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    meta:
+      background: BACKGROUND_TRANSPARENT
+  CHART-latest:
+    type: CHART
+    id: CHART-latest
+    children: []
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    - ROW-latest
+    meta:
+      width: 12
+      height: 60
+      chartId: 4
+      uuid: 8d859231-d041-4741-884d-e214b2dd5680
+      sliceName: Latest run per extract
+  CHART-runs:
+    type: CHART
+    id: CHART-runs
+    children: []
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    - ROW-daily
+    meta:
+      width: 6
+      height: 55
+      chartId: 5
+      uuid: 7d482c84-bc5b-45b8-9a58-cc2d7a4d3557
+      sliceName: Runs per day, by status
+  CHART-seconds:
+    type: CHART
+    id: CHART-seconds
+    children: []
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    - ROW-daily
+    meta:
+      width: 6
+      height: 55
+      chartId: 6
+      uuid: 68c78b40-9924-44ab-88d2-79f20ef081bf
+      sliceName: Average seconds per run, by source
+  CHART-divvy:
+    type: CHART
+    id: CHART-divvy
+    children: []
+    parents:
+    - ROOT_ID
+    - GRID_ID
+    - ROW-divvy
+    meta:
+      width: 12
+      height: 55
+      chartId: 7
+      uuid: 55670e4d-2281-4bed-804c-6962a5f90b02
+      sliceName: Divvy records per run
+metadata:
+  refresh_frequency: 300
+  timed_refresh_immune_slices: []
+  expanded_slices: {}
+  color_scheme: ''
+  label_colors:
+    success: '#5AC189'
+    failed: '#E04355'
+  cross_filters_enabled: false
+  native_filter_configuration: []
+  default_filters: '{}'
+theme_uuid: null
+version: 1.0.0

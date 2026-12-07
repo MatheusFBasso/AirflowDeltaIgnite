@@ -18,7 +18,6 @@ from common.utils import latest_rows, raise_if_empty, upsert, write_table
 # DAG argument -> (table name in silver and gold, key)
 TABLES = {
     'gold_bike_status': ('divvy_bikes_status', 'bike_id'),
-    'gold_station_status': ('divvy_station_status', 'station_id'),
     'gold_station_information': ('divvy_station_information', 'station_id'),
     'gold_system_pricing_plan': ('divvy_system_pricing_plan', 'plan_id'),
     'gold_vehicle_types': ('divvy_vehicle_types', 'vehicle_type_id'),

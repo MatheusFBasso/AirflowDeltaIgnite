@@ -9,8 +9,7 @@ case "$1" in
     tail -f /dev/null  # Keep container running
     ;;
   worker)
-    # SPARK_WORKER_CORES/MEMORY from .env, or sized from what Docker gives the container ('auto')
-    eval "$(python3 /opt/spark/resources.py)"
+    # SPARK_WORKER_CORES/MEMORY from .env, or sized from what Docker gives the container ('auto', conf/spark-env.sh)
     ${SPARK_HOME}/sbin/start-worker.sh spark://${SPARK_MASTER_HOST}:${SPARK_MASTER_PORT}
     tail -f /dev/null
     ;;

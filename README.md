@@ -6,6 +6,7 @@
 ![Delta Lake-4.4.0](https://img.shields.io/badge/Delta_Lake-4.4.0-purple)
 ![Kafka-4.4.0](https://img.shields.io/badge/Kafka-4.4.0-black)
 ![Superset-6.1.0](https://img.shields.io/badge/Superset-6.1.0-teal)
+![SeaweedFS-4.56](https://img.shields.io/badge/SeaweedFS-4.56-lightgrey)
 ![Python-3.12](https://img.shields.io/badge/Python-3.12-yellow)
 [![CI](https://github.com/MatheusFBasso/AirflowDeltaIgnite/actions/workflows/ci.yml/badge.svg)](https://github.com/MatheusFBasso/AirflowDeltaIgnite/actions/workflows/ci.yml)
 
@@ -19,79 +20,126 @@ concurrency, idempotent reruns and tests.
 - **Streaming next to batch**: Divvy station status flows through Kafka into a Spark Declarative Pipeline (streaming
   table + materialized views), run through a Spark Connect server.
 - **BI on the lakehouse**: a Superset dashboard reads the gold Delta tables through DuckDB, kept as code in the repo.
+- **Object storage**: the Delta tables and the pipeline checkpoints live in an S3 bucket (SeaweedFS), written through
+  the same S3A connector as a cloud lakehouse. Streaming, BI and notebooks are compose profiles that can be left off.
 - **Idempotent by design**: every layer can be rerun or retried without duplicating data.
+- **Observable**: every extract records its run (records, requests, HTTP retries, duration, status) in Postgres, and a
+  Superset dashboard shows the health of each pipeline.
 - **Tested**: pytest with a local Spark + Delta session and GitHub Actions on every push.
 - **Documented failures**: eight real incidents, with evidence, root cause and the fix, in
   [Incidents and lessons learned](#incidents-and-lessons-learned).
+
+The whole design in 8 pages: [architecture and design overview (PDF)](docs/AirflowDeltaIgnite-architecture.pdf).
 
 ---
 
 ## Architecture
 
 ```mermaid
-flowchart LR
-    subgraph sources["Sources"]
-        divvy["Divvy GBFS<br/>every 20 min"]
-        brewery["Open Brewery DB"]
-        ghibli["Studio Ghibli API"]
-        olist["Kaggle: Olist"]
+flowchart TB
+    sources["Sources<br/>Divvy GBFS · Open Brewery DB · Studio Ghibli · Kaggle"]
+
+    subgraph airflow["Airflow 3 · LocalExecutor"]
+        api["API server + UI :8081"]
+        sched["Scheduler"]
+        dagp["DAG processor"]
     end
 
-    subgraph stream["Streaming"]
+    subgraph streaming["Streaming"]
         producer["divvy-producer<br/>every minute"]
         kafka[("Kafka<br/>UI :8082")]
     end
 
-    subgraph airflow["Airflow 3 - LocalExecutor"]
-        dagp["DAG processor"]
-        sched["Scheduler"]
-        api["API server + UI :8081"]
-    end
-
-    subgraph spark["Spark 4.2 standalone"]
+    subgraph spark["Spark 4.2 standalone · auto-sized"]
         master["Master :8080"]
         worker["Worker"]
-        connect["Spark Connect server<br/>Declarative Pipelines"]
+        connect["Spark Connect :15002<br/>Declarative Pipelines"]
+        history["History :18080"]
     end
 
-    subgraph lake["Delta Lake - ./data/warehouse"]
-        bronze[("bronze")] --> silver[("silver")] --> gold[("gold")]
-    end
-
-    pg[("Postgres 16<br/>Airflow metadata<br/>Hive metastore")]
-    jupyter["Jupyter :8888"]
+    raw["Raw files<br/>./data/raw_data"]
+    lake[("SeaweedFS · S3 API :8333<br/>bucket lakehouse<br/>Delta tables + checkpoints")]
+    pg[("Postgres 16<br/>Airflow metadata<br/>Hive metastore<br/>extract runs")]
     superset["Superset :8088<br/>via DuckDB"]
-    raw["raw JSON / CSV<br/>./data/raw_data"]
+    jupyter["Jupyter :8888"]
 
-    sources -->|"extract task (Python)"| raw
-    divvy -->|"station_status"| producer --> kafka
-    kafka -->|"new offsets each run"| connect
+    sources -->|"extract task"| raw
+    sources -->|"station_status"| producer --> kafka
+    sched -->|"spark-submit"| master --> worker
+    sched -->|"pipeline run, every 5 min"| connect
+    kafka -->|"new offsets"| connect
     connect --> worker
+    raw --> worker
+    worker -->|"s3a://"| lake
     connect -->|"catalog"| pg
-    sched -->|"spark-submit, client mode"| master
-    master --> worker
-    raw -->|"read by Spark"| worker
-    worker --> lake
-    dagp --> pg
     sched <--> api
     api --> pg
-    jupyter --> lake
-    gold --> superset
+    dagp --> pg
+    lake -->|"gold, s3://"| superset
+    pg -->|"run records"| superset
+    lake --> jupyter
+
+    classDef airflowStyle fill:#EEEDFE,stroke:#534AB7,color:#26215C
+    classDef sparkStyle fill:#FAECE7,stroke:#993C1D,color:#4A1B0C
+    classDef kafkaStyle fill:#E1F5EE,stroke:#0F6E56,color:#04342C
+    classDef storageStyle fill:#E6F1FB,stroke:#185FA5,color:#042C53
+    class api,sched,dagp airflowStyle
+    class master,worker,connect,history sparkStyle
+    class producer,kafka kafkaStyle
+    class lake storageStyle
+```
+
+Kafka and the producer (profile `streaming`), Superset (`bi`), Jupyter and the History Server (`tools`) are compose
+profiles: `COMPOSE_PROFILES` in `.env` picks the ones that start with the core.
+
+### Data paths
+
+Colors show what runs each step: Airflow (purple), Spark (orange), Kafka (green). Every Delta table (cylinder) lives in
+the SeaweedFS bucket.
+
+```mermaid
+flowchart LR
+    subgraph batch["Batch · Airflow, every 20 min or daily"]
+        direction LR
+        ex["Extract<br/>Python task"] --> rawb["Raw files"] --> b1[("Bronze<br/>append")] --> s1[("Silver<br/>idempotent")] --> g1[("Gold<br/>current state")]
+    end
+
+    subgraph stream["Stream · Divvy station status, every 5 min"]
+        direction LR
+        pr["Producer<br/>every minute"] --> topic[("Kafka topic<br/>kept 7 days")] --> run["Pipeline run<br/>Spark Connect"] --> b2[("Bronze events<br/>new offsets")] --> g2[("Gold views<br/>recomputed")]
+    end
+
+    subgraph serve["Serve · no Spark"]
+        direction LR
+        duck["DuckDB<br/>delta_scan on S3"] --> ss["Superset"] --> dash["Divvy dashboard<br/>map + 24h trend"]
+    end
+
+    g1 --> duck
+    g2 --> duck
+
+    classDef airflowStyle fill:#EEEDFE,stroke:#534AB7,color:#26215C
+    classDef sparkStyle fill:#FAECE7,stroke:#993C1D,color:#4A1B0C
+    classDef kafkaStyle fill:#E1F5EE,stroke:#0F6E56,color:#04342C
+    class ex airflowStyle
+    class b1,s1,g1,run,b2,g2 sparkStyle
+    class pr,topic kafkaStyle
 ```
 
 Each pipeline is a DAG of `pre_clean >> extract >> bronze >> silver >> gold >> post_clean`. The extract step runs in
 Python inside Airflow; every Spark step is a `spark-submit` created by one factory (`common.airflow_tasks.spark_task`),
 so connection, Delta settings and resources are defined once.
 
-Divvy station status also runs as a stream: `divvy-producer` publishes the feed to Kafka every minute, and each run of
-a Spark Declarative Pipeline (`etl/divvy_bikes/streaming/`) appends only the new messages to bronze and recomputes
-two gold materialized views. The pipeline runs through the Spark Connect server, whose catalog is a Hive metastore in
-Postgres. Superset reads the gold tables through DuckDB.
+Divvy station status runs as a stream: `divvy-producer` publishes the feed to Kafka every minute, and every 5 minutes
+Airflow runs a Spark Declarative Pipeline (`etl/divvy_bikes/streaming/`) that appends only the new messages to bronze
+and recomputes two gold materialized views. The run goes through the Spark Connect server, whose catalog is a Hive
+metastore in Postgres, and is created by a second factory (`common.airflow_tasks.pipeline_task`). Every table lives
+in the `lakehouse` bucket of SeaweedFS (`s3a://lakehouse/warehouse/<layer>.db/<table>`), and Superset reads the gold
+tables from it through DuckDB.
 
 | Pipeline | Source | Schedule | Docs |
 |---|---|---|---|
-| Divvy Bikes | Divvy GBFS feeds (Chicago) | every 20 min (status) / daily (info, pricing) | [docs/divvy.md](docs/divvy.md) |
-| Divvy station status stream | Kafka topic `divvy.station_status` | each pipeline run (manual for now) | [docs/divvy.md](docs/divvy.md#streaming-station-status) |
+| Divvy Bikes | Divvy GBFS feeds (Chicago) | every 20 min (bike status) / daily (info, pricing) | [docs/divvy.md](docs/divvy.md) |
+| Divvy station status stream | Kafka topic `divvy.station_status` | every 5 min (`DivvyStationStatusStream`) | [docs/divvy.md](docs/divvy.md#streaming-station-status) |
 | Brewery | Open Brewery DB API | daily | [docs/brewery.md](docs/brewery.md) |
 | Ghibli | Studio Ghibli API | daily | [docs/ghibli.md](docs/ghibli.md) |
 | Olist | Kaggle dataset | daily | [docs/olist.md](docs/olist.md) |
@@ -104,7 +152,7 @@ Postgres. Superset reads the gold tables through DuckDB.
 Airflow 3 (API server, scheduler and DAG processor as separate services), a Spark standalone cluster and Delta jars
 baked into the images, all versions set in `.env` and passed as build args.
 *Trade-off*: the guarantees a managed platform gives for free become my problem, such as concurrent commits on local
-disk ([incident 3](#3-corrupted-delta-commits-with-two-writers-on-the-same-table)).
+disk and S3 ([incident 3](#3-corrupted-delta-commits-with-two-writers-on-the-same-table)).
 
 **2. Every write is idempotent, with the cheapest pattern that is safe for its layer.**
 
@@ -119,8 +167,8 @@ disk ([incident 3](#3-corrupted-delta-commits-with-two-writers-on-the-same-table
 *Trade-off*: MERGE costs more than a blind append. It pays off on the first retry.
 
 **3. One writer per Delta table.**
-Delta on a local disk only guarantees concurrent commits inside one Spark driver, and each Airflow task is a
-separate driver. Each Divvy feed therefore has its own bronze table instead of a shared one.
+Delta's default log stores for a local disk and for S3 only guarantee concurrent commits inside one Spark driver,
+and each Airflow task is a separate driver. Each Divvy feed therefore has its own bronze table instead of a shared one.
 *Trade-off*: five bronze tables instead of one, in exchange for parallel tasks and a clean schema per feed.
 
 **4. Spark in client mode, submitted by Airflow.**
@@ -152,7 +200,7 @@ is declarative (`@dp.table`, `@dp.materialized_view`): the streaming table reads
 on the cluster (a run takes seconds, with no JVM start), whose catalog is a Hive metastore in Postgres: the pipeline
 tables must outlive each run.
 *Trade-off*: four more services (Kafka, producer, Spark Connect, metastore-init), and open-source pipelines run when
-triggered, not continuously, so gold is as fresh as the last run.
+triggered, not continuously, so gold is as fresh as the last run (Airflow triggers one every 5 minutes).
 
 **8. Dashboards read Delta through DuckDB and live in the repo.**
 Superset queries the gold Delta files with DuckDB's `delta` extension: no Spark resources for BI and sub-second
@@ -160,6 +208,28 @@ queries at this size. The dashboard is YAML in `superset/dashboards/`, imported 
 it.
 *Trade-off*: DuckDB is a second reader of the same files (safe: each query reads one Delta snapshot), and changes made
 in the Superset UI must be exported back into the folder.
+
+**9. Tables on object storage: SeaweedFS behind the S3 API.**
+The Delta tables and the pipeline checkpoints live in a bucket (`s3a://lakehouse`), written through Hadoop's S3A
+connector and the S3 API, as on Amazon S3: moving to a cloud bucket changes settings (endpoint, keys, bucket name),
+not code. SeaweedFS (Apache 2.0) instead of MinIO, whose open-source repository was archived in 2026 and no longer
+ships images; one container (`weed mini`) creates the bucket and the user on its first start, and DuckDB reads the
+same bucket for Superset. Code that listed the warehouse folder (VACUUM, CSV export, notebooks) lists through Hadoop's
+FileSystem, so it works on the bucket and on a local folder (the tests). Raw files stay on the local disk: they are a
+landing zone that the extract and cleanup tasks manage with shell commands.
+*Trade-off*: the S3A connector brings the AWS SDK bundle (~690 MB in each Spark image), a rename is a copy, and
+Delta's S3 log store, like the local one, needs one writer per table (decision 3).
+
+**10. Every extract leaves a record, and the record lives in Postgres.**
+Each extract task runs inside `extract_run()` (`etl/common/extract.py`). Its requests go through one HTTP session that
+retries rate limits and server errors (429, 5xx) with growing waits, so a passing hiccup does not fail the task. At
+the end, one line in the task log sums the run up (records, requests, retries, MB, seconds, success or failure) and
+one row goes to `ops.extract_runs` in Postgres. The Superset dashboard "Pipeline health" reads that table: the latest
+run of each extract with the hours since its last success, runs per day by status, durations by source and the Divvy
+volumes per run. Run records are small appends from tasks that run side by side, which Postgres takes as they come;
+as a Delta table they would need one writer at a time and leave a small file per run.
+*Trade-off*: Superset reaches one more database, and a run that cannot be recorded is only logged (recording never
+fails an extract), so the dashboard can miss a run that the task log still shows.
 
 ---
 
@@ -280,13 +350,17 @@ docker compose up --build -d
 | Spark Master | http://localhost:8080 |
 | Spark History | http://localhost:18080 |
 | Jupyter Lab | http://localhost:8888/?token=`<JUPYTER_TOKEN from .env>` |
-| Superset (Divvy dashboard) | http://localhost:8088 (login: `SUPERSET_ADMIN_USER`/`SUPERSET_ADMIN_PASSWORD` from `.env`, admin/admin by default) |
+| Superset (Divvy, Pipeline health) | http://localhost:8088 (login: `SUPERSET_ADMIN_USER`/`SUPERSET_ADMIN_PASSWORD` from `.env`, admin/admin by default) |
 | Kafka UI | http://localhost:8082 |
+| SeaweedFS admin (bucket `lakehouse`) | http://localhost:12535 (login: `S3_ACCESS_KEY`/`S3_SECRET_KEY` from `.env`, admin/change-me by default) |
+| S3 API (SeaweedFS) | http://localhost:8333, for any S3 client (path-style, same keys) |
 
-New DAGs start paused: un-pause them in the Airflow UI and trigger a run. The Delta tables appear under
-`./data/warehouse`.
+Superset needs the `bi` profile, Kafka UI `streaming`, Jupyter and Spark History `tools` (all on in `.env.example`).
+New DAGs start paused: un-pause them in the Airflow UI and trigger a run. The Delta tables appear in the bucket
+`lakehouse`, under `warehouse/<layer>.db/<table>`.
 
-The station status stream starts by itself (`divvy-producer`); run its pipeline with:
+The station status stream runs by itself once the `DivvyStationStatusStream` DAG is un-paused: `divvy-producer`
+publishes every minute and the DAG runs the pipeline every 5 minutes. To run the pipeline by hand:
 
 ```bash
 docker compose exec -e SPARK_REMOTE=sc://spark-connect:15002 airflow-scheduler \
@@ -328,6 +402,47 @@ docker compose exec airflow-scheduler spark-submit /opt/airflow/etl/maintenance/
 ```
 </details>
 
+<details>
+<summary>Upgrading from 3.0</summary>
+
+3.1 moves to Spark 4.2.1 and Delta 4.4.0 and adds Kafka, the Spark Connect server, the Hive metastore and Superset.
+The existing Delta tables are read as they are. In `.env`, set `SPARK_VERSION=4.2.1` and `DELTA_VERSION=4.4.0`, add
+`SUPERSET_ADMIN_USER`, `SUPERSET_ADMIN_PASSWORD` and `SUPERSET_SECRET_KEY`, and set the five Spark resource lines to
+`auto` (see `.env.example`). Then:
+
+```bash
+docker compose build
+docker compose up -d
+docker compose logs metastore-init     # ends with: Metastore databases: ['bronze', 'default', 'gold', 'silver']
+docker compose exec airflow-scheduler spark-submit /opt/airflow/etl/maintenance/rename_load_date.py
+```
+
+The last command renames the load column of the 3.0 tables to `load_date` (pause the DAGs first; it skips tables
+already migrated). Un-pause `DivvyStationStatusStream`. The batch tables `bronze`/`silver`/`gold.divvy_station_status` are no longer
+updated (station status is the stream now) and stay as history.
+</details>
+
+<details>
+<summary>Upgrading from 3.1</summary>
+
+3.2 moves the Delta tables and the pipeline checkpoints from `./data` to the SeaweedFS bucket and splits the services
+into compose profiles. Add `COMPOSE_PROFILES`, `S3_ACCESS_KEY` and `S3_SECRET_KEY` to `.env` (see `.env.example`;
+without `COMPOSE_PROFILES` only the core starts). Pause every DAG in the Airflow UI first: a stream run before the
+copy would start a new checkpoint in the bucket and read Kafka again from the start. Then:
+
+```bash
+docker compose build                   # both Spark images download the S3A connector (~690 MB)
+docker compose up -d
+docker compose exec airflow-scheduler spark-submit /opt/airflow/etl/maintenance/to_object_storage.py
+docker compose restart spark-connect   # drops what the server cached about the old table locations
+```
+
+The script copies each table of `./data/warehouse` (its log and the files of its current version, so older versions
+and leftovers of aborted writes stay behind) and `./data/pipelines` to the bucket, and moves the locations kept in
+the Hive metastore. `metastore-init` also creates the Postgres database `ops`, where the extracts record their runs.
+Un-pause the DAGs, and delete the two local folders once they run on the bucket.
+</details>
+
 ### Configuration
 Everything that changes between machines lives in `.env`:
 
@@ -335,8 +450,14 @@ Everything that changes between machines lives in `.env`:
   After changing them, run `docker compose build`. Keep `pyproject.toml` on the same Spark and Delta versions.
 - **Spark resources**: `SPARK_WORKER_CORES`/`SPARK_WORKER_MEMORY` size the worker, and
   `SPARK_EXECUTOR_CORES`/`SPARK_EXECUTOR_MEMORY`/`SPARK_DRIVER_MEMORY` are used by every Spark task. `auto` (the
-  default) sizes them from what Docker gives the containers; a value such as `4` or `8g` overrides it. See the plan
-  with `docker compose exec spark-worker python3 /opt/spark/resources.py`.
+  default) sizes them from what Docker gives the containers; a value such as `4` or `8g` overrides it, also for a
+  `spark-submit` typed in a container (`conf/spark-env.sh`). See the plan with
+  `docker compose exec spark-worker python3 /opt/spark/resources.py`.
+- **Profiles**: `COMPOSE_PROFILES` lists the optional parts that start with the core (Spark, Airflow, Postgres,
+  SeaweedFS): `streaming`, `bi`, `tools`. Without `streaming`, pause `DivvyStationStatusStream`.
+- **Object storage**: `S3_ACCESS_KEY`/`S3_SECRET_KEY` are the keys of the SeaweedFS user and the admin UI login; a
+  change applies on the next `docker compose up -d`. The bucket (`lakehouse`) and the endpoint are set in
+  `docker-compose.yml` and `conf/spark-defaults.conf`.
 - **Secrets**: `AIRFLOW_SECRET_KEY`, `AIRFLOW_JWT_SECRET`, `AIRFLOW_FERNET_KEY`, `SUPERSET_SECRET_KEY`, `JUPYTER_TOKEN`,
   `KAGGLE_USERNAME`, `KAGGLE_KEY`.
 - **Logins**: `AIRFLOW_ADMIN_USER`, `AIRFLOW_ADMIN_PASSWORD`, `SUPERSET_ADMIN_USER`, `SUPERSET_ADMIN_PASSWORD` and
@@ -365,33 +486,35 @@ GitHub Actions runs the same commands on every push and pull request (`.github/w
 ```
 AirflowDeltaIgnite/
 ├── .github/workflows/      # CI: ruff + pytest
-├── conf/                   # Spark configurations (log4j, defaults)
+├── conf/                   # Spark configurations (log4j, defaults, spark-env sizing)
 ├── dags/                   # Airflow DAGs for each project
-├── data/                   # Raw files and Delta tables (not versioned)
-├── docs/                   # One page per pipeline
+├── data/                   # Raw files and CSV exports (not versioned)
+├── docs/                   # One page per pipeline, and the architecture overview (PDF)
 ├── etl/                    # ETL Python code (API clients, transformations)
 │   ├── benchmarks/         # Delta small files benchmark
-│   ├── common/             # Paths, Spark session, HTTP and Delta helpers, Airflow task factory, metastore setup
+│   ├── common/             # Paths, Spark session, HTTP client with run records, Delta helpers, task factories, setup
 │   ├── divvy_bikes/streaming/  # Kafka producer and the Declarative Pipeline of the station status stream
 │   ├── exports/            # Delta tables to CSV files (data/exports)
-│   └── maintenance/        # VACUUM of every Delta table
+│   └── maintenance/        # VACUUM of every Delta table, one-off migrations
 ├── notebooks/              # Jupyter notebooks for analysis
-├── superset/dashboards/    # Superset dashboards as YAML, imported on every start
+├── superset/               # Dashboards as YAML, and bootstrap.py: imports them, saves DuckDB's key to the bucket
 ├── tests/                  # Pytest suite
 ├── .env.example            # Template for .env: versions, secrets and Spark resources
+├── CHANGELOG.md            # What changed in each version
 ├── docker-compose.yml      # All services
 ├── Dockerfile*             # Spark, Airflow and Superset images
-├── install-jars.sh         # Delta, Kafka and Postgres jars added to Spark (both Spark images)
+├── install-jars.sh         # Delta, Kafka, Postgres and S3A jars added to Spark (both Spark images)
 ├── with-metastore.sh       # Hive metastore settings for the Spark Connect server
 ├── pyproject.toml          # Local environment for tests, lint and notebooks (uv)
 └── requirements.txt        # Extra libraries for the Airflow image
 ```
 
 <details>
-<summary>Delta Lake warehouse</summary>
+<summary>Delta Lake warehouse (bucket lakehouse)</summary>
 
 ```
-data/
+s3a://lakehouse/
+├── pipelines/                               # checkpoints of the Declarative Pipelines
 └── warehouse/
     ├── bronze.db/
     │   ├── divvy_bike_status

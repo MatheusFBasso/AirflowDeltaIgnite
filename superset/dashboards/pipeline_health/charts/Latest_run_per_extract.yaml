@@ -1,0 +1,31 @@
+slice_name: Latest run per extract
+description: null
+certified_by: null
+certification_details: null
+viz_type: table
+params:
+  datasource: 4__table
+  viz_type: table
+  query_mode: raw
+  all_columns:
+  - source
+  - item
+  - last_run_utc
+  - status
+  - records
+  - requests
+  - retries
+  - seconds
+  - hours_since_success
+  order_by_cols: []
+  row_limit: 100
+  server_page_length: 20
+  include_search: false
+  table_timestamp_format: '%Y-%m-%d %H:%M'
+  adhoc_filters: []
+  time_range: No filter
+query_context: null
+cache_timeout: null
+uuid: 8d859231-d041-4741-884d-e214b2dd5680
+version: 1.0.0
+dataset_uuid: f50f83bf-205a-4dc6-8038-f9c1f6453136

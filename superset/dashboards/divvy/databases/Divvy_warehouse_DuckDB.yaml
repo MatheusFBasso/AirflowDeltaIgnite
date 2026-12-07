@@ -16,6 +16,7 @@ extra:
       config:
         TimeZone: UTC
         extension_directory: /app/duckdb_extensions
+        secret_directory: /app/superset_home/duckdb_secrets
 impersonate_user: false
 configuration_method: sqlalchemy_form
 uuid: 843a35b7-a923-476b-b33f-29e8728387e4

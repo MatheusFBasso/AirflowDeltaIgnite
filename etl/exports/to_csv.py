@@ -5,7 +5,7 @@ The selection is a comma-separated list of layers (all their tables) or layer.ta
 
     docker compose exec airflow-scheduler spark-submit /opt/airflow/etl/exports/to_csv.py gold
     docker compose exec airflow-scheduler spark-submit /opt/airflow/etl/exports/to_csv.py \
-        gold.divvy_station_status,silver.olist_orders_dataset --sep ";"
+        gold.divvy_station_status_now,silver.olist_orders_dataset --sep ";"
 
 The driver writes each file itself (UTF-8 with BOM, so Excel shows accents), which keeps one file per table without
 renaming Spark part files. That fits tables of a few million rows; for bigger ones df.write.csv (a folder of part
@@ -14,7 +14,6 @@ files) is the way. Exporting only reads the tables, so it can run while the pipe
 import argparse
 import csv
 import os
-from glob import glob
 
 from pyspark.sql import DataFrame as SparkDataFrame
 from pyspark.sql import SparkSession
@@ -23,20 +22,20 @@ from pyspark.sql.types import ArrayType, MapType, StructType
 
 from common.DeltaSpark import DeltaSpark
 from common.paths import BASE_PATH, WAREHOUSE_PATH
-from common.utils import log
+from common.utils import delta_tables, log
 
 EXPORT_PATH = f'{BASE_PATH}/data/exports'
 
 
-def resolve(selection: str, warehouse: str = WAREHOUSE_PATH) -> list[str]:
+def resolve(spark: SparkSession, selection: str, warehouse: str = WAREHOUSE_PATH) -> list[str]:
     """'gold,silver.brewery' -> ['gold.<each gold table>', 'silver.brewery']. Fails on a name with no table."""
     tables = []
     for item in filter(None, (part.strip() for part in selection.split(','))):
         layer, _, table = item.partition('.')
-        logs = sorted(glob(f'{warehouse}/{layer}.db/{table or "*"}/_delta_log'))
-        if not logs:
+        paths = delta_tables(spark, f'{warehouse}/{layer}.db/{table or "*"}')
+        if not paths:
             raise ValueError(f'No Delta table matches {item!r}')
-        tables += [f'{layer}.{os.path.basename(os.path.dirname(log))}' for log in logs]
+        tables += [f'{layer}.{path.rsplit("/", 1)[1]}' for path in paths]
     return tables
 
 
@@ -69,6 +68,6 @@ if __name__ == '__main__':
     args = parser.parse_args()
 
     spark = DeltaSpark(app_name=f'Export CSV | {args.tables}').initialize()
-    for table in resolve(args.tables):
+    for table in resolve(spark, args.tables):
         log(f'EXPORT | {table} -> {export(spark, table, args.sep)}')
     spark.stop()

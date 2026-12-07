@@ -35,5 +35,9 @@ RUN pip install --no-cache-dir "apache-airflow==${AIRFLOW_VERSION}" \
     "pyspark[pipelines]==${SPARK_VERSION}" "pyspark-client==${SPARK_VERSION}" -r /tmp/requirements.txt && \
     pip install --no-cache-dir --no-deps "delta-spark==${DELTA_VERSION}"
 
-COPY conf/spark-defaults.conf ${SPARK_HOME}/conf/spark-defaults.conf
-COPY conf/log4j2.properties ${SPARK_HOME}/conf/log4j2.properties
+# Spark settings of the drivers that run here; spark-env.sh turns 'auto' resources into sizes (conf/spark-env.sh)
+USER root
+COPY conf/spark-defaults.conf conf/log4j2.properties conf/spark-env.sh ${SPARK_HOME}/conf/
+COPY etl/common/resources.py ${SPARK_HOME}/resources.py
+RUN sed -i 's/\r$//' ${SPARK_HOME}/conf/spark-env.sh
+USER airflow

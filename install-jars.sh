@@ -1,6 +1,7 @@
 #!/bin/bash
 # Adds to $SPARK_HOME/jars what the Spark distribution lacks (both images run it at build time):
-# Delta Lake, the Kafka source of Structured Streaming and the Postgres driver of the Hive metastore.
+# Delta Lake, the Kafka source of Structured Streaming, the Postgres driver of the Hive metastore and the S3A
+# connector of the object storage.
 # Delta jars since 4.4 carry the Spark minor version in their name (delta-spark_4.2_2.13).
 # kafka-clients and commons-pool2 are the versions in the pom of spark-sql-kafka 4.2.1.
 set -euo pipefail
@@ -18,3 +19,8 @@ done
 get org/apache/kafka/kafka-clients/3.9.2/kafka-clients-3.9.2.jar
 get org/apache/commons/commons-pool2/2.13.1/commons-pool2-2.13.1.jar
 get org/postgresql/postgresql/42.7.15/postgresql-42.7.15.jar
+# S3A: hadoop-aws of the Hadoop release inside Spark 4.2.1 (3.5.0), with the AWS SDK bundle (~690 MB) and the
+# analytics accelerator at the versions of the Hadoop 3.5.0 pom
+get org/apache/hadoop/hadoop-aws/3.5.0/hadoop-aws-3.5.0.jar
+get software/amazon/awssdk/bundle/2.35.4/bundle-2.35.4.jar
+get software/amazon/s3/analyticsaccelerator/analyticsaccelerator-s3/1.3.1/analyticsaccelerator-s3-1.3.1.jar

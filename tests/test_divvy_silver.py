@@ -20,6 +20,5 @@ def test_snapshot_rows_explodes_only_the_latest_snapshot(spark):
 def test_every_feed_keys_on_its_own_id_and_the_snapshot():
     assert {name: cfg['key'] for name, cfg in FEEDS.items()} == {
         'silver_bike_status': 'bike_id', 'silver_station_information': 'station_id',
-        'silver_station_status': 'station_id', 'silver_system_pricing_plan': 'plan_id',
-        'silver_vehicle_types': 'vehicle_type_id'}
+        'silver_system_pricing_plan': 'plan_id', 'silver_vehicle_types': 'vehicle_type_id'}
     assert all(cfg['key'] in cfg['columns'] for cfg in FEEDS.values())

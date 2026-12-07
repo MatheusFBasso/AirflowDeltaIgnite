@@ -1,4 +1,12 @@
 # Settings come from .env (copy .env.example to .env first).
+# `docker compose up -d` starts the core (Spark, Airflow, Postgres, SeaweedFS) and the profiles named in
+# COMPOSE_PROFILES: streaming (Kafka and the Divvy producer), bi (Superset), tools (Jupyter Lab, Spark History Server).
+
+# Keys of the object storage, and where the Delta tables live (etl/common/paths.py)
+x-s3-env: &s3-env
+  AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-admin}
+  AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-change-me}
+  WAREHOUSE_PATH: s3a://lakehouse/warehouse
 
 x-spark-volumes: &spark-volumes
   - ./data:/opt/spark/data
@@ -6,13 +14,15 @@ x-spark-volumes: &spark-volumes
   - spark-logs:/opt/spark/spark-events
 
 x-airflow-env: &airflow-env
+  <<: *s3-env
   AIRFLOW__CORE__EXECUTOR: LocalExecutor
   AIRFLOW__CORE__AUTH_MANAGER: airflow.providers.fab.auth_manager.fab_auth_manager.FabAuthManager
   AIRFLOW__CORE__EXECUTION_API_SERVER_URL: http://airflow-apiserver:8080/execution/
   AIRFLOW__CORE__LOAD_EXAMPLES: 'false'
   AIRFLOW__CORE__FERNET_KEY: ${AIRFLOW_FERNET_KEY}
   AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg://airflow:${POSTGRES_PASSWORD:-airflow}@postgres/airflow
-  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-airflow}  # metastore-init creates the Hive metastore database
+  POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-airflow}  # metastore-init creates the Hive metastore and ops databases
+  OPS_DATABASE_URL: postgresql://airflow:${POSTGRES_PASSWORD:-airflow}@postgres/ops  # extract runs (common/extract.py)
   AIRFLOW__API__SECRET_KEY: ${AIRFLOW_SECRET_KEY}
   AIRFLOW__API_AUTH__JWT_SECRET: ${AIRFLOW_JWT_SECRET}
   AIRFLOW_CONN_SPARK_CONN: spark://spark-master:7077?deploy-mode=client
@@ -61,10 +71,11 @@ services:
       - spark-master
     volumes: *spark-volumes
     environment:
-      - SPARK_MASTER_HOST=spark-master
-      - SPARK_MASTER_PORT=7077
-      - SPARK_WORKER_CORES=${SPARK_WORKER_CORES:-auto}
-      - SPARK_WORKER_MEMORY=${SPARK_WORKER_MEMORY:-auto}
+      <<: *s3-env
+      SPARK_MASTER_HOST: spark-master
+      SPARK_MASTER_PORT: '7077'
+      SPARK_WORKER_CORES: ${SPARK_WORKER_CORES:-auto}
+      SPARK_WORKER_MEMORY: ${SPARK_WORKER_MEMORY:-auto}
 #    deploy:
 #      replicas: 4
     networks:
@@ -73,6 +84,7 @@ services:
   spark-history:
     image: custom-spark-delta:${SPARK_VERSION}
     container_name: spark-history
+    profiles: [tools]
     entrypoint: ['./entrypoint.sh', 'history']
     depends_on:
       - spark-master
@@ -93,10 +105,14 @@ services:
     container_name: spark-connect
     entrypoint: ['./entrypoint.sh', 'connect']
     depends_on:
-      - spark-master
+      spark-master:
+        condition: service_started
+      seaweedfs:
+        condition: service_healthy
     volumes: *spark-volumes
     environment:
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-airflow}
+      <<: *s3-env
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-airflow}
     healthcheck:
       test: ['CMD', 'bash', '-c', 'echo > /dev/tcp/localhost/15002']
       interval: 10s
@@ -108,6 +124,7 @@ services:
   jupyter:
     image: custom-spark-delta:${SPARK_VERSION}
     container_name: jupyter
+    profiles: [tools]
     command: jupyter lab --ip=0.0.0.0 --port=8888 --no-browser --allow-root --ServerApp.token=${JUPYTER_TOKEN}
     ports:
       - '8888:8888'
@@ -122,7 +139,8 @@ services:
       - spark-master
     working_dir: /notebooks
     environment:
-      - SPARK_MASTER=spark://spark-master:7077
+      <<: *s3-env
+      SPARK_MASTER: spark://spark-master:7077
     networks:
       - spark-airflow-net
 
@@ -142,11 +160,38 @@ services:
     networks:
       - spark-airflow-net
 
+  # Object storage: SeaweedFS with the S3 API at http://seaweedfs:8333 (localhost:8333 from the host). The Delta tables
+  # and the pipeline checkpoints live in the bucket "lakehouse". The image runs `weed mini` (master, volume server,
+  # filer, S3 gateway and admin UI in one process), which creates the bucket and the S3 user from the environment.
+  # Admin UI at http://localhost:12535, with the S3 keys of .env as login.
+  seaweedfs:
+    image: chrislusf/seaweedfs:4.56
+    container_name: seaweedfs
+    ports:
+      - '8333:8333'
+      - '12535:12535'
+    environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-admin}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-change-me}
+      S3_BUCKET: lakehouse
+      WEED_ADMIN_USER: ${S3_ACCESS_KEY:-admin}
+      WEED_ADMIN_PASSWORD: ${S3_SECRET_KEY:-change-me}
+    volumes:
+      - seaweedfs-data:/data
+    healthcheck:
+      # the S3 gateway answers and the bucket exists (the filer keeps each bucket as a folder of /buckets)
+      test: ['CMD-SHELL', 'curl -fs http://localhost:8333/healthz && curl -fs -o /dev/null http://localhost:8888/buckets/lakehouse/']
+      interval: 5s
+      retries: 20
+    networks:
+      - spark-airflow-net
+
   # Single Kafka broker in KRaft mode (no ZooKeeper). Buffers the Divvy station_status messages between the producer
   # and the Declarative Pipeline; the topic is created by the first message (3 partitions, kept 7 days).
   kafka:
     image: apache/kafka:4.4.0
     container_name: kafka
+    profiles: [streaming]
     environment:
       KAFKA_NODE_ID: 1
       KAFKA_PROCESS_ROLES: broker,controller
@@ -174,6 +219,7 @@ services:
   kafka-ui:
     image: kafbat/kafka-ui:v1.5.1
     container_name: kafka-ui
+    profiles: [streaming]
     ports:
       - '8082:8080'
     environment:
@@ -185,15 +231,16 @@ services:
     networks:
       - spark-airflow-net
 
-  # Apache Superset (BI) at http://localhost:8088. Reads the gold Delta tables through DuckDB, without Spark.
-  # Each start imports every dashboard folder in superset/dashboards (changes made only in the UI are overwritten:
-  # export them from Superset into that folder to keep them).
+  # Apache Superset (BI) at http://localhost:8088. Reads the gold Delta tables from the bucket through DuckDB, without
+  # Spark. Each start runs superset/bootstrap.py: it gives DuckDB the S3 keys and imports every dashboard folder of
+  # superset/dashboards (changes made only in the UI are overwritten: export them into that folder to keep them).
   superset:
     build:
       context: .
       dockerfile: Dockerfile.superset
     image: custom-superset:6.1.0
     container_name: superset
+    profiles: [bi]
     entrypoint: /bin/bash
     command:
       - -c
@@ -201,20 +248,20 @@ services:
         superset db upgrade &&
         superset fab create-admin --username ${SUPERSET_ADMIN_USER:-admin} --password ${SUPERSET_ADMIN_PASSWORD:-admin} --firstname Superset --lastname Admin --email admin@example.com &&
         superset init &&
-        for folder in /app/dashboards/*/; do
-          name=$$(basename $$folder)
-          python -c "import shutil, sys; shutil.make_archive('/tmp/' + sys.argv[1], 'zip', '/app/dashboards', sys.argv[1])" $$name &&
-          superset import-dashboards --path /tmp/$$name.zip --username ${SUPERSET_ADMIN_USER:-admin} || exit 1
-        done &&
+        python /app/bootstrap.py &&
         exec /app/docker/entrypoints/run-server.sh
     ports:
       - '8088:8088'
     environment:
+      AWS_ACCESS_KEY_ID: ${S3_ACCESS_KEY:-admin}
+      AWS_SECRET_ACCESS_KEY: ${S3_SECRET_KEY:-change-me}
+      SUPERSET_ADMIN_USER: ${SUPERSET_ADMIN_USER:-admin}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-airflow}  # the Pipeline health dashboard reads the ops database
       SUPERSET_SECRET_KEY: ${SUPERSET_SECRET_KEY}
     volumes:
       - superset-home:/app/superset_home
       - ./superset/dashboards:/app/dashboards:ro
-      - ./data:/opt/airflow/data:ro
+      - ./superset/bootstrap.py:/app/bootstrap.py:ro
     networks:
       - spark-airflow-net
 
@@ -222,6 +269,7 @@ services:
   divvy-producer:
     image: custom-airflow:${AIRFLOW_VERSION}
     container_name: divvy-producer
+    profiles: [streaming]
     entrypoint: ['python', '-m', 'divvy_bikes.streaming.producer']
     restart: unless-stopped
     depends_on:
@@ -258,8 +306,9 @@ services:
     networks:
       - spark-airflow-net
 
-  # One-off, like airflow-init: creates the Hive metastore (Postgres database "metastore") and its
-  # bronze/silver/gold databases, which the Declarative Pipelines need before their first run (etl/common/metastore.py)
+  # One-off, like airflow-init: creates the Hive metastore (Postgres database "metastore") and its bronze/silver/gold
+  # databases, which the Declarative Pipelines need before their first run, and the Postgres database "ops" where every
+  # extract records its run (etl/common/metastore.py)
   metastore-init:
     image: custom-airflow:${AIRFLOW_VERSION}
     container_name: metastore-init
@@ -330,6 +379,7 @@ volumes:
   postgres-db-16:
   kafka-data:
   superset-home:
+  seaweedfs-data:
 
 networks:
   spark-airflow-net:

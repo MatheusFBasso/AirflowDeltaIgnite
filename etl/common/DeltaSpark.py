@@ -1,10 +1,9 @@
-from pathlib import Path
 from typing import Dict, List
 
 from pyspark.sql import SparkSession
 
 from .paths import WAREHOUSE_PATH
-from .utils import log
+from .utils import delta_tables, log
 
 
 class DeltaSpark:
@@ -28,7 +27,7 @@ class DeltaSpark:
 
     def __init__(self, app_name: str = DEFAULT_APP_NAME, warehouse_dir: str = DEFAULT_WAREHOUSE):
         self._app_name = app_name
-        self._warehouse_path = Path(warehouse_dir)
+        self._warehouse = warehouse_dir
 
     def initialize(self, recover_metadata: bool = False) -> SparkSession:
         builder = SparkSession.builder.appName(self._app_name)
@@ -43,19 +42,16 @@ class DeltaSpark:
         return spark
 
     def _recover_metadata_tree(self, spark: SparkSession) -> None:
-        """Registers every <layer>.db/<table> folder of the warehouse as <layer>.<table> in the session catalog."""
-        if not self._warehouse_path.exists():
-            log(f'Warehouse path {self._warehouse_path} does not exist. Skipping recovery.')
-            return
-        for db_path in self._warehouse_path.glob('*.db'):
-            spark.sql(f"CREATE DATABASE IF NOT EXISTS {db_path.stem} LOCATION '{db_path.as_posix()}'")
-            for table_path in [p for p in db_path.iterdir() if p.is_dir()]:
-                try:
-                    spark.sql(f"CREATE TABLE IF NOT EXISTS {db_path.stem}.{table_path.name} "
-                              f"USING DELTA LOCATION '{table_path.as_posix()}'")
-                    log(f'  {db_path.stem}.{table_path.name}')
-                except Exception as e:
-                    log(f'  {db_path.stem}.{table_path.name} | FAILED: {e}')
+        """Registers every <layer>.db/<table> Delta table of the warehouse as <layer>.<table> in the session catalog."""
+        for path in delta_tables(spark, f'{self._warehouse}/*.db/*'):
+            db_path, table = path.rsplit('/', 1)
+            db = db_path.rsplit('/', 1)[1].removesuffix('.db')
+            spark.sql(f"CREATE DATABASE IF NOT EXISTS {db} LOCATION '{db_path}'")
+            try:
+                spark.sql(f"CREATE TABLE IF NOT EXISTS {db}.{table} USING DELTA LOCATION '{path}'")
+                log(f'  {db}.{table}')
+            except Exception as e:
+                log(f'  {db}.{table} | FAILED: {e}')
 
     @staticmethod
     def get_dbs_tables(spark: SparkSession) -> Dict[str, List[str]]:

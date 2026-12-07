@@ -1,8 +1,8 @@
 """Sizes Spark from the CPUs and memory that Docker gives the containers.
 
 No container has its own limit, so every container sees the same Docker VM (on Windows and macOS, Docker Desktop's
-VM, not the whole machine). The Spark worker (entrypoint.sh) and the Airflow Spark tasks (airflow_tasks.py) both use
-settings(): a value set in .env wins, and 'auto' (or no value) takes the plan below.
+VM, not the whole machine). Every Spark command (conf/spark-env.sh, which also sizes the worker) and the Airflow Spark
+tasks (airflow_tasks.py) use settings(): a value set in .env wins, and 'auto' (or no value) takes the plan below.
 
 Run it to see the plan: python etl/common/resources.py
 """

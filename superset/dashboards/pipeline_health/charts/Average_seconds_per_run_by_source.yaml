@@ -1,0 +1,42 @@
+slice_name: Average seconds per run, by source
+description: null
+certified_by: null
+certification_details: null
+viz_type: echarts_timeseries_line
+params:
+  datasource: 3__table
+  viz_type: echarts_timeseries_line
+  x_axis: started_at
+  time_grain_sqla: P1D
+  metrics:
+  - expressionType: SQL
+    sqlExpression: AVG(seconds)
+    label: Seconds
+    hasCustomLabel: true
+  groupby:
+  - source
+  adhoc_filters:
+  - clause: WHERE
+    comparator: Last week
+    expressionType: SIMPLE
+    operator: TEMPORAL_RANGE
+    subject: started_at
+  row_limit: 10000
+  color_scheme: supersetColors
+  show_legend: true
+  legendOrientation: top
+  legendType: scroll
+  rich_tooltip: true
+  x_axis_title: UTC
+  x_axis_title_margin: 30
+  y_axis_format: SMART_NUMBER
+  truncateYAxis: false
+  logAxis: true
+  markerEnabled: true
+  x_axis_time_format: '%b %d'
+  seriesType: line
+query_context: null
+cache_timeout: null
+uuid: 68c78b40-9924-44ab-88d2-79f20ef081bf
+version: 1.0.0
+dataset_uuid: be3b99f5-8190-4106-8109-b5117cd43957

@@ -4,10 +4,10 @@
 # creating tables on first use, which deadlocked on Postgres.
 # Starts the Spark Connect server (entrypoint.sh connect): the Declarative Pipelines need a catalog that outlives the
 # run, since with the default in-memory catalog the second run fails because the table folders already exist.
-# Tables go to /opt/airflow/data/warehouse/<database>.db/<table>.
+# Tables go to <WAREHOUSE_PATH>/<database>.db/<table>: s3a://lakehouse/warehouse, the bucket of the object storage.
 exec "$@" \
   --conf spark.sql.catalogImplementation=hive \
-  --conf spark.sql.warehouse.dir=/opt/airflow/data/warehouse \
+  --conf "spark.sql.warehouse.dir=${WAREHOUSE_PATH:-s3a://lakehouse/warehouse}" \
   --conf spark.hadoop.javax.jdo.option.ConnectionURL=jdbc:postgresql://postgres/metastore \
   --conf spark.hadoop.javax.jdo.option.ConnectionDriverName=org.postgresql.Driver \
   --conf spark.hadoop.javax.jdo.option.ConnectionUserName=airflow \

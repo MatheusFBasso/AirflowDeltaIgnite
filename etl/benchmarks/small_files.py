@@ -14,10 +14,8 @@ Each layout answers the same three queries, then append_new (the pipeline's inse
 
 Run it in the scheduler container with the resources of the pipeline tasks:
 
-    docker compose exec airflow-scheduler bash -c 'spark-submit \
-      --total-executor-cores $SPARK_EXECUTOR_CORES --executor-cores $SPARK_EXECUTOR_CORES \
-      --executor-memory $SPARK_EXECUTOR_MEMORY --driver-memory $SPARK_DRIVER_MEMORY \
-      /opt/airflow/etl/benchmarks/small_files.py'
+    docker compose exec airflow-scheduler bash -c '. /opt/spark/conf/spark-env.sh && \
+      spark-submit --total-executor-cores $SPARK_EXECUTOR_CORES /opt/airflow/etl/benchmarks/small_files.py'
 
 Results go to data/benchmark/results.json. The tables in data/benchmark/<layout> are rewritten on every run.
 OPTIMIZE writes 8 MB files (--target-file-mb) instead of Delta's 1 GB, so the ~60 MB compacted table spans several

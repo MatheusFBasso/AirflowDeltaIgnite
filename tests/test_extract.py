@@ -1,19 +1,24 @@
 """Extract steps with the HTTP calls replaced by fake responses."""
 import io
 import json
+import logging
 import zipfile
+from types import SimpleNamespace
 
 import pytest
 
 import common.extract
+from common.extract import extract_run, get_json, save_json
 from brewery.apis.brewery_api import extract_data
 from divvy_bikes.apis.divvy_bikes import extract as extract_divvy
 from ghibli.apis.ghibli import extract as extract_ghibli
 
 
 class FakeResponse:
-    def __init__(self, payload=None, content=b''):
+    def __init__(self, payload=None, content=b'', retried=()):
         self.payload, self.content = payload, content
+        self.status_code = 200
+        self.raw = SimpleNamespace(retries=SimpleNamespace(history=retried))  # urllib3's record of the retries
 
     def raise_for_status(self):
         pass
@@ -43,7 +48,7 @@ def read(path):
 
 
 def test_brewery_saves_files_of_1000_breweries(monkeypatch, tmp_path):
-    monkeypatch.setattr(common.extract.requests, 'get', fake_brewery_api(2500))
+    monkeypatch.setattr(common.extract.SESSION, 'get', fake_brewery_api(2500))
 
     assert extract_data(per_page=100, folder=str(tmp_path)) == 2500
 
@@ -53,7 +58,7 @@ def test_brewery_saves_files_of_1000_breweries(monkeypatch, tmp_path):
 
 
 def test_brewery_fails_when_the_pages_miss_breweries(monkeypatch, tmp_path):
-    monkeypatch.setattr(common.extract.requests, 'get', fake_brewery_api(120, served=110))
+    monkeypatch.setattr(common.extract.SESSION, 'get', fake_brewery_api(120, served=110))
 
     with pytest.raises(ValueError, match='/meta reports 120'):
         extract_data(per_page=50, folder=str(tmp_path))
@@ -63,7 +68,7 @@ def test_brewery_fails_when_the_pages_miss_breweries(monkeypatch, tmp_path):
 def test_divvy_saves_the_feed_in_its_folder(monkeypatch, tmp_path):
     feed = {'last_updated': 100, 'ttl': 60, 'version': '2.3', 'data': {'stations': [{'station_id': 's1'}]}}
     calls = []
-    monkeypatch.setattr(common.extract.requests, 'get',
+    monkeypatch.setattr(common.extract.SESSION, 'get',
                         lambda url, params=None, timeout=None: calls.append(url) or FakeResponse(feed))
 
     path = extract_divvy('station_status', folder=str(tmp_path))
@@ -76,7 +81,7 @@ def test_divvy_saves_the_feed_in_its_folder(monkeypatch, tmp_path):
 
 def test_ghibli_wraps_the_endpoint_like_a_gbfs_feed(monkeypatch, tmp_path):
     films = [{'id': 'f1'}, {'id': 'f2'}]
-    monkeypatch.setattr(common.extract.requests, 'get', lambda url, params=None, timeout=None: FakeResponse(films))
+    monkeypatch.setattr(common.extract.SESSION, 'get', lambda url, params=None, timeout=None: FakeResponse(films))
 
     [record] = read(extract_ghibli('films', folder=str(tmp_path)))
 
@@ -96,7 +101,7 @@ def test_kaggle_unzips_and_prefixes_the_csv_names(monkeypatch, tmp_path):
     def get(url, auth=None, stream=None, timeout=None):
         seen.update(url=url, auth=auth)
         return FakeResponse(content=archive.getvalue())
-    monkeypatch.setattr(kaggle.requests, 'get', get)
+    monkeypatch.setattr(common.extract.SESSION, 'get', get)
     monkeypatch.setenv('KAGGLE_USERNAME', 'user')
     monkeypatch.setenv('KAGGLE_KEY', 'key')
 
@@ -113,3 +118,49 @@ def test_kaggle_needs_credentials(monkeypatch, tmp_path):
     monkeypatch.delenv('KAGGLE_USERNAME', raising=False)
     with pytest.raises(ValueError, match='KAGGLE_USERNAME'):
         kaggle.download_dataset(extract_dir=str(tmp_path))
+
+
+def test_extract_run_counts_requests_records_and_bytes(monkeypatch, tmp_path, caplog):
+    monkeypatch.setattr(common.extract.SESSION, 'get', lambda url, params=None, timeout=None: FakeResponse([1, 2, 3]))
+    caplog.set_level(logging.INFO)
+
+    with extract_run('test', 'items') as run:
+        items = get_json('https://api.example/items', page=1) + get_json('https://api.example/items', page=2)
+        save_json(items, str(tmp_path), 'items')
+        run.records = len(items)
+
+    assert (run.status, run.records, run.requests, run.retries) == ('success', 6, 2, 0)
+    assert run.bytes == (tmp_path / 'items.json').stat().st_size
+    assert 'EXTRACT | test | items | success | 6 records | 2 requests | 0 retries' in caplog.text
+
+
+def test_extract_run_counts_the_http_retries(monkeypatch, caplog):
+    retried = (SimpleNamespace(status=503, error=None), SimpleNamespace(status=429, error=None))
+    monkeypatch.setattr(common.extract.SESSION, 'get', lambda url, params=None, timeout=None: FakeResponse({}, retried=retried))
+
+    with extract_run('test', 'flaky') as run:
+        get_json('https://api.example/flaky')
+
+    assert run.retries == 2
+    assert 'RETRY | https://api.example/flaky | 2 retries (503, 429)' in caplog.text
+
+
+def test_extract_run_records_a_failure_and_raises_it(caplog):
+    caplog.set_level(logging.INFO)
+
+    with pytest.raises(ValueError, match='boom'):
+        with extract_run('test', 'broken') as run:
+            raise ValueError('boom')
+
+    assert (run.status, run.error) == ('failed', 'ValueError: boom')
+    assert 'EXTRACT | test | broken | failed' in caplog.text
+
+
+def test_a_run_that_cannot_be_saved_does_not_fail_the_extract(monkeypatch, caplog):
+    monkeypatch.setenv('OPS_DATABASE_URL', 'postgresql://nobody@127.0.0.1:9/ops')  # nothing listens on port 9
+
+    with extract_run('test', 'items') as run:
+        run.records = 1
+
+    assert run.status == 'success'
+    assert 'run not saved to ops.extract_runs' in caplog.text

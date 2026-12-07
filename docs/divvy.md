@@ -8,7 +8,7 @@ each station.
   `dags/divvy_bikes/DivvyBikesInfoPricing.py` (daily 09:00: `station_information`, `system_pricing_plan`, `vehicle_types`)
   and `dags/divvy_bikes/DivvyStationStatusStream.py` (every 5 min: the station status stream, see below).
 - **Code**: `etl/divvy_bikes/`
-- **Tables**: `/opt/airflow/data/warehouse/<layer>.db/<table>` (see `etl/common/paths.py`)
+- **Tables**: `s3a://lakehouse/warehouse/<layer>.db/<table>`, in the SeaweedFS bucket (see `etl/common/paths.py`)
 
 ## Flow
 
@@ -82,7 +82,7 @@ history.
 
 The pipeline is a Spark Declarative Pipeline (`streaming/spark-pipeline.yml`). It runs on the Spark Connect server,
 whose catalog is the Hive metastore in Postgres, and keeps the Kafka offsets in
-`data/pipelines/divvy_station_status`. The transformations are plain functions in `streaming/station_status.py`,
+`s3a://lakehouse/pipelines/divvy_station_status`. The transformations are plain functions in `streaming/station_status.py`,
 tested in `tests/test_divvy_streaming.py`. They avoid `withColumn`, `struct('*')` and `dropDuplicates`, which hid the
 source table from the pipeline (see incident 8 in the README).
 

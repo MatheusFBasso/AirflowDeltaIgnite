@@ -5,7 +5,7 @@ brewery, and counts breweries by country and type.
 
 - **DAG**: `dags/brewery/BreweryDag.py` (daily, 08:00 São Paulo time)
 - **Code**: `etl/brewery/`
-- **Tables**: `/opt/airflow/data/warehouse/<layer>.db/<table>` (see `etl/common/paths.py`)
+- **Tables**: `s3a://lakehouse/warehouse/<layer>.db/<table>`, in the SeaweedFS bucket (see `etl/common/paths.py`)
 
 ## Flow
 

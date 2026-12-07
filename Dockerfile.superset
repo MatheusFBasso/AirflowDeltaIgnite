@@ -5,7 +5,7 @@ ARG SUPERSET_VERSION=6.1.0
 FROM apache/superset:${SUPERSET_VERSION}-py312
 
 USER root
-RUN . /app/.venv/bin/activate && uv pip install --no-cache-dir duckdb==2.0.1 duckdb-engine==0.17.0 && \
-    python -c "import duckdb; duckdb.connect(config={'extension_directory': '/app/duckdb_extensions'}).execute('INSTALL icu; INSTALL delta')" && \
+RUN . /app/.venv/bin/activate && uv pip install --no-cache-dir duckdb==2.0.1 duckdb-engine==0.17.0 psycopg2-binary==2.9.9 && \
+    python -c "import duckdb; duckdb.connect(config={'extension_directory': '/app/duckdb_extensions'}).execute('INSTALL icu; INSTALL delta; INSTALL httpfs')" && \
     chown -R superset /app/duckdb_extensions
 USER superset

@@ -12,15 +12,17 @@ def make_warehouse(tmp_path):
     return str(tmp_path)
 
 
-def test_resolve_expands_layers_and_keeps_named_tables(tmp_path):
+@pytest.mark.delta
+def test_resolve_expands_layers_and_keeps_named_tables(spark, tmp_path):
     warehouse = make_warehouse(tmp_path)
 
-    assert resolve('gold, silver.orders', warehouse) == ['gold.brewery', 'gold.stations', 'silver.orders']
+    assert resolve(spark, 'gold, silver.orders', warehouse) == ['gold.brewery', 'gold.stations', 'silver.orders']
 
 
-def test_resolve_fails_on_a_table_that_does_not_exist(tmp_path):
+@pytest.mark.delta
+def test_resolve_fails_on_a_table_that_does_not_exist(spark, tmp_path):
     with pytest.raises(ValueError, match='silver.nope'):
-        resolve('silver.nope', make_warehouse(tmp_path))
+        resolve(spark, 'silver.nope', make_warehouse(tmp_path))
 
 
 @pytest.mark.delta

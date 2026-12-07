@@ -5,7 +5,7 @@ and keeps one row per entity in silver.
 
 - **DAG**: `dags/ghibli/GhibliDag.py` (daily at 08:30 São Paulo time, one task group per endpoint)
 - **Code**: `etl/ghibli/`
-- **Tables**: `/opt/airflow/data/warehouse/<layer>.db/<table>` (see `etl/common/paths.py`)
+- **Tables**: `s3a://lakehouse/warehouse/<layer>.db/<table>`, in the SeaweedFS bucket (see `etl/common/paths.py`)
 
 ## Flow
 

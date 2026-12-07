@@ -1,0 +1,48 @@
+slice_name: Divvy records per run
+description: null
+certified_by: null
+certification_details: null
+viz_type: echarts_timeseries_line
+params:
+  datasource: 3__table
+  viz_type: echarts_timeseries_line
+  x_axis: started_at
+  time_grain_sqla: PT1H
+  metrics:
+  - expressionType: SQL
+    sqlExpression: MAX(records)
+    label: Records
+    hasCustomLabel: true
+  groupby:
+  - item
+  adhoc_filters:
+  - clause: WHERE
+    comparator: Last week
+    expressionType: SIMPLE
+    operator: TEMPORAL_RANGE
+    subject: started_at
+  - clause: WHERE
+    expressionType: SIMPLE
+    subject: source
+    operator: ==
+    comparator: divvy
+  row_limit: 10000
+  color_scheme: supersetColors
+  show_legend: true
+  legendOrientation: top
+  legendType: scroll
+  rich_tooltip: true
+  x_axis_title: UTC
+  x_axis_title_margin: 30
+  y_axis_format: SMART_NUMBER
+  truncateYAxis: false
+  logAxis: true
+  markerEnabled: true
+  markerSize: 4
+  x_axis_time_format: '%b %d %H:%M'
+  seriesType: line
+query_context: null
+cache_timeout: null
+uuid: 55670e4d-2281-4bed-804c-6962a5f90b02
+version: 1.0.0
+dataset_uuid: be3b99f5-8190-4106-8109-b5117cd43957

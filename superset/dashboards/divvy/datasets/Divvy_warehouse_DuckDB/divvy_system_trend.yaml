@@ -16,7 +16,7 @@ sql: |-
          docks_available AS free_docks,
          empty_stations,
          full_stations
-  FROM delta_scan('/opt/airflow/data/warehouse/gold.db/divvy_system_availability')
+  FROM delta_scan('s3://lakehouse/warehouse/gold.db/divvy_system_availability')
   WHERE last_updated >= epoch(now()) - 24 * 3600
 params: null
 template_params: null

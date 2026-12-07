@@ -1,5 +1,39 @@
 # Changelog
 
+## 3.2.0
+
+Object storage, a modular stack and run records for every extract.
+
+### Added
+- Run records: every extract runs inside `extract_run()`, which counts its requests, HTTP retries, records, bytes and
+  seconds, logs one summary line and appends a row to `extract_runs` in the Postgres database `ops` (created by
+  `metastore-init`). The Superset dashboard "Pipeline health" shows the latest run of each extract, runs per day by
+  status, durations and the Divvy volumes per run.
+- SeaweedFS 4.56 as the object storage: the Delta tables (`s3a://lakehouse/warehouse`) and the checkpoints of the
+  Declarative Pipelines (`s3a://lakehouse/pipelines`) live in the `lakehouse` bucket, which `weed mini` creates with
+  the S3 user of `.env` (`S3_ACCESS_KEY`, `S3_SECRET_KEY`). Admin UI at http://localhost:12535.
+- S3A connector in both Spark images (hadoop-aws 3.5.0 with the AWS SDK bundle). Superset reads the bucket through
+  DuckDB's httpfs, with a secret saved at every start (`superset/bootstrap.py`).
+- Compose profiles: `streaming` (Kafka, Kafka UI, producer), `bi` (Superset) and `tools` (Jupyter Lab, Spark History
+  Server), chosen with `COMPOSE_PROFILES`.
+- `maintenance/to_object_storage.py` copies the 3.1 warehouse and checkpoints to the bucket and moves the locations
+  of the Hive metastore (`common.metastore.relocate`).
+
+### Changed
+- The extract tasks retry rate limits and server errors (429, 5xx) inside the task, with growing waits, before failing.
+- `WAREHOUSE_PATH` comes from the environment (a local folder when unset, as in the tests).
+- VACUUM, the CSV export and the notebook helper list the tables through Hadoop's FileSystem
+  (`common.utils.delta_tables`), on the bucket or on a local folder.
+- Superset no longer mounts `./data`.
+
+### Fixed
+- A `spark-submit` typed in the Airflow containers (CSV export, migrations, benchmark) failed with
+  `Invalid maximum heap size: -Xmxauto` since 3.1: Spark reads `SPARK_DRIVER_MEMORY` itself, and `.env` says `auto`.
+  `conf/spark-env.sh` now turns `auto` into the planned sizes for every Spark command.
+- The dashboard import at start now overwrites the database, datasets and charts too (`superset/bootstrap.py`, as an
+  assets bundle): `superset import-dashboards` kept existing ones as they were, so changes in the repo never reached
+  an existing Superset.
+
 ## 3.1.0
 
 Streaming, BI and Spark 4.2.

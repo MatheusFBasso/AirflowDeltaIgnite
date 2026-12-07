@@ -25,6 +25,17 @@ def today() -> str:
     return datetime.now(ZoneInfo('America/Sao_Paulo')).strftime('%Y-%m-%d')
 
 
+def delta_tables(spark: SparkSession, pattern: str) -> List[str]:
+    """
+    Paths of the Delta tables (folders with a _delta_log) that match a glob, e.g. '<warehouse>/*.db/*'.
+
+    Lists through Hadoop's FileSystem, so the same call works on the object storage (s3a://) and on a local folder.
+    """
+    logs = spark._jvm.org.apache.hadoop.fs.Path(f'{pattern}/_delta_log')
+    fs = logs.getFileSystem(spark._jsc.hadoopConfiguration())
+    return sorted(status.getPath().getParent().toString() for status in fs.globStatus(logs) or [])
+
+
 def latest_rows(df: SparkDataFrame, column: str) -> SparkDataFrame:
     """Rows with the highest value of `column`, e.g. the latest snapshot or the latest load."""
     return df.filter(col(column) == df.agg(max(column)).first()[0])
